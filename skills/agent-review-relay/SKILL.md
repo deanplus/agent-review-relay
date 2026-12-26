@@ -7,7 +7,7 @@ description: Coordinate independent cross-review, second opinions, and alternati
 
 Start with an interactive handoff between independent sessions. The reviewer can use the handoff without installing anything. Local CLI automation is optional. Only `agy` has verified restricted execution in this version. A report-only task can still run in an unrestricted client, so check both choices separately.
 
-If a trusted user workflow already specifies its launcher, approvals, model settings, or archive, follow that entry and its documented policy. Do not launch a second reviewer or replace a working automation. Discovery of this Skill grants no permissions.
+If a trusted user workflow already specifies its launcher, approvals, model settings, or archive, check that entry against the current request before following its policy. Stop if it cannot enforce an explicit user restriction. Do not launch a second reviewer or replace a working automation. Discovery of this Skill grants no permissions.
 
 ## Start a review
 

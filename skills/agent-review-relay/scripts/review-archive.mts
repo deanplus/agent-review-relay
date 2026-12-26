@@ -344,6 +344,7 @@ type ExternalEvidence =
       accepted_message_id: string;
       accepted_body_sha256: string;
       verify_receipt_sha256: string;
+      transport_round?: number;
       wire_verdict: 'approved' | 'changes_requested' | null;
       source_trust: 'correlated_only' | 'source_verified';
       transport_auth_passed: boolean;
@@ -375,6 +376,12 @@ function parseWireVerdict(value: unknown): 'approved' | 'changes_requested' | nu
   return one(value, 'approved changes_requested') as 'approved' | 'changes_requested';
 }
 
+function transportRound(value: unknown) {
+  const n = integer(value);
+  check(n <= 5, 'invalid_transport_round');
+  return n;
+}
+
 function parseExternalEvidence(value: unknown): ExternalEvidence {
   const raw = object(value);
   const mode = one(raw.mode, 'ledger manual_attested unverified_non_pass');
@@ -382,7 +389,7 @@ function parseExternalEvidence(value: unknown): ExternalEvidence {
     object(
       raw,
       'mode proof_schema_version task_slug request_id sent_message_id sent_body_sha256 ' +
-        'accepted_message_id accepted_body_sha256 verify_receipt_sha256 wire_verdict ' +
+        'accepted_message_id accepted_body_sha256 verify_receipt_sha256 wire_verdict transport_round ' +
         'source_trust transport_auth_passed trusted_session_confirmed',
     );
     check(raw.proof_schema_version === 'accepted-receipt-v1', 'incompatible_proof_version');
@@ -396,6 +403,8 @@ function parseExternalEvidence(value: unknown): ExternalEvidence {
       accepted_message_id: text(raw.accepted_message_id, 256),
       accepted_body_sha256: token(raw.accepted_body_sha256, sha),
       verify_receipt_sha256: token(raw.verify_receipt_sha256, sha),
+      // Older v1 snapshots omitted the lane sequence. Preserve their exact projection.
+      ...(raw.transport_round === undefined ? {} : { transport_round: transportRound(raw.transport_round) }),
       wire_verdict: parseWireVerdict(raw.wire_verdict),
       source_trust: one(raw.source_trust, 'correlated_only source_verified') as 'correlated_only' | 'source_verified',
       transport_auth_passed: bool(raw.transport_auth_passed),
@@ -705,6 +714,7 @@ function verifyExternalEvidence(
       accepted_message_id: accMsgId,
       accepted_body_sha256: accSha,
       verify_receipt_sha256: vrSha,
+      transport_round: transportRound(parsed.transport_round),
       wire_verdict: wireVerdict,
       source_trust: sourceTrust,
       transport_auth_passed: transportAuth,
@@ -954,6 +964,7 @@ type ReviewStatus = {
   delivery_status: string;
   verdict: string | null;
   coverage: string;
+  preservation?: string | null;
   target?: string;
   proposal_sha256?: string | null;
   disposition?: string | null;
@@ -969,18 +980,38 @@ type CheckOpts = {
   isGit?: boolean;
 };
 
+// A previously accepted reply may be replayed only at its original attempt.
+// Otherwise an earlier approval can be renumbered to erase a later dissent.
+function checkNewReceipt(rows: Attempt[], a: Attempt) {
+  const proof = a.external_evidence;
+  if (!proof || proof.mode === 'unverified_non_pass') return;
+  for (const prev of rows) {
+    const old = prev.external_evidence;
+    if (!old || old.mode === 'unverified_non_pass' || prev.reviewer !== a.reviewer) continue;
+    check(old.accepted_message_id !== proof.accepted_message_id, 'receipt_already_recorded');
+    if (old.task_slug !== proof.task_slug) continue;
+    check(old.request_id !== proof.request_id, 'request_already_recorded');
+    if (prev.phase === a.phase && prev.round === a.round && old.mode === 'ledger' && proof.mode === 'ledger'
+      && old.transport_round !== undefined) {
+      check(proof.transport_round! > old.transport_round, 'stale_receipt_attempt');
+    }
+  }
+}
+
 function isExternalEvidenceVerified(a: ReviewStatus): boolean {
+  if (a.preservation === 'chat_copy_unverified') return false;
   if (!externalRoles.has(a.reviewer)) return true;
   return a.external_evidence?.mode === 'ledger' || a.external_evidence?.mode === 'manual_attested';
 }
 
-function collectGitAnomalies(attempts: ReviewStatus[]): Map<string, string> {
+function collectGitAnomalies(attempts: ReviewStatus[], strict = false): Map<string, string> {
   const anomalies = new Map<string, string>();
   for (const a of attempts) {
     const key = a.phase + '\0' + a.reviewer;
     if (a.delivery_status === 'unexpected_git_state') {
       anomalies.set(key, a.target ?? '*');
-    } else if (a.delivery_status === 'delivered' && a.external_evidence?.mode !== 'unverified_non_pass') {
+    } else if (a.delivery_status === 'delivered' && a.external_evidence?.mode !== 'unverified_non_pass'
+      && (!strict || isExternalEvidenceVerified(a))) {
       const expectedTarget = anomalies.get(key);
       if (expectedTarget !== undefined && (expectedTarget === '*' || a.target === expectedTarget)) {
         anomalies.delete(key);
@@ -1068,7 +1099,7 @@ function next(rows: ReviewStatus[], a: ReviewStatus, opts: CheckOpts = {}) {
     check(a.round === (last?.round ?? 0) + 1 && a.attempt === 1, 'round_sequence');
     // Unresolved git anomaly in this bucket forbids advancing to a new round or entering final
     if (last && a.required_reviewers !== undefined) {
-      const bucketAnomalies = collectGitAnomalies(bucketRows);
+      const bucketAnomalies = collectGitAnomalies(bucketRows, opts.enforceNewExternalEvidence);
       check(bucketAnomalies.size === 0, 'git_anomaly_pending');
     }
     if (last && a.phase === last.phase) {
@@ -1111,7 +1142,7 @@ function next(rows: ReviewStatus[], a: ReviewStatus, opts: CheckOpts = {}) {
           const latestByRev = new Map(latestImplRoundRows.map((r) => [r.reviewer, r]));
           for (const m of groupDef) {
             const r = latestByRev.get(m);
-            if (r && r.verdict === 'pass' && !isExternalEvidenceVerified(r)) {
+            if (r && r.verdict === 'pass' && externalRoles.has(r.reviewer) && !isExternalEvidenceVerified(r)) {
               throw new ArchiveError('legacy_external_pass_unverified');
             }
           }
@@ -1253,7 +1284,7 @@ function checkReview<T extends ReviewStatus>(attempts: T[], pass: boolean, opts:
     }
     check(pending.size === 0, 'git_anomaly_pending');
   } else {
-    check(collectGitAnomalies(attempts).size === 0, 'git_anomaly_pending');
+    check(collectGitAnomalies(attempts, opts.enforceNewExternalEvidence).size === 0, 'git_anomaly_pending');
   }
   if (pass) {
     for (const [phaseId, roundRows] of latestRoundByPhase.entries()) {
@@ -1262,7 +1293,7 @@ function checkReview<T extends ReviewStatus>(attempts: T[], pass: boolean, opts:
         const latestByRev = new Map(roundRows.map((r) => [r.reviewer, r]));
         for (const m of groupDef) {
           const r = latestByRev.get(m);
-          if (r && r.verdict === 'pass' && !isExternalEvidenceVerified(r)) {
+          if (r && r.verdict === 'pass' && externalRoles.has(r.reviewer) && !isExternalEvidenceVerified(r)) {
             throw new ArchiveError('legacy_external_pass_unverified');
           }
         }
@@ -1618,6 +1649,11 @@ function task(p: Project, id: string, command: string, input: Json) {
       }
       const supply = ingestNew(input, p, id);
       const a = supply.row;
+      if (a.preservation === 'chat_copy_unverified') {
+        check(a.verdict !== 'pass', 'unverified_chat_copy_pass');
+        check(a.verdict === null, 'unverified_chat_copy_verdict');
+      }
+      checkNewReceipt(s.attempts, a);
       next(s.attempts, a, { enforceNewExternalEvidence: true, isGit: p.git });
       check(!s.publication || ready, 'recover_first');
       evidence(dir, s);

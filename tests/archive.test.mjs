@@ -197,10 +197,14 @@ test('敏感扣留不读源文件，脱敏件和聊天副本要求说明，拒�
   record({ preservation: 'redacted', attempt: 2, note: 'removed details', findings_counts: { P1: 1 } });
   const first = bytes(join(ev, 'impl-r1-a2-gemini.md'));
   writeFileSync(source, 'edited copy');
-  const last = record({ preservation: 'chat_copy_unverified', attempt: 3, note: 'from previous chat' });
+  const chat = { preservation: 'chat_copy_unverified', attempt: 3, note: 'from previous chat' };
+  record(chat, 'unverified_chat_copy_pass');
+  const last = record({ ...chat, verdict: null });
   record({ attempt: 2, preservation: 'redacted', note: 'removed details' }, 'attempt_conflict');
   assert.deepEqual(bytes(join(ev, 'impl-r1-a2-gemini.md')), first);
-  publish(last.fingerprint);
+  publish(last.fingerprint, {}, 'unreviewed_target');
+  record({ phase: 'final', round: 2 }, 'implementation_not_approved');
+  publish(record({ attempt: 4 }).fingerprint);
 });
 
 test('实施未通过时拒绝进入同批终审，保留下一轮实施和后续终审机会', (t) => {
@@ -518,6 +522,7 @@ function installStubHelper(home, rootKind = 'agents') {
     'out.setdefault("task_slug", opts["--expected-task-slug"])',
     'out.setdefault("request_id", opts["--expected-request-id"])',
     'out.setdefault("reviewer", opts["--expected-reviewer"])',
+    'out.setdefault("transport_round", 1)',
     'out.setdefault("local_agent_id", "antigravity")',
     'out.setdefault("sent_message_id", "sent_001")',
     'out.setdefault("sent_body_sha256", "1" * 64)',
@@ -852,6 +857,7 @@ test('manual_attested 人工验真（无 Python 依赖）、坏信/五行合并�
   const retry = { reviewer: 'grok', session: 'legacy_slug:rcpt_m1', source: goodFile, findings_counts: {} };
   record({ ...retry, dispatch_proof: makeManualProof(bytes(goodFile), { peer: 'dot' }) }, 'attempt_conflict');
   record({ ...retry, round: 2, dispatch_proof: makeManualProof(bytes(goodFile)) }, 'manual_binding_mismatch');
+  record({ ...retry, attempt: 2, dispatch_proof: makeManualProof(bytes(goodFile)) }, 'receipt_already_recorded');
   publish(rec.fingerprint, { author: 'grok' });
   assert.equal(run('verify', id).status, 'archived');
 });
@@ -966,7 +972,7 @@ test('多方分组表决、双审两种到达顺序、缺一路/反对阻断、�
   );
   // 同轮重试让 Dot 通过（方案 R1 A3）-> 现在 proposal 两人都合规（dot pass + grok user decision + impl 存在）
   const pDot2 = makeLedgerProofFiles(home, 'p_dot2', {
-    accepted_message_id: 'mp3', review_verdict: 'approved',
+    accepted_message_id: 'mp3', transport_round: 2, review_verdict: 'approved',
     review_binding: { review_id: id, phase: 'proposal', round: 1, target: c1, proposal_sha256: propSha, required_reviewers: ['dot', 'grok'] },
   });
   const pFixed = record({
@@ -1133,4 +1139,32 @@ test('方案用户裁决后仅录合并终审不能替代后续实施', (t) => {
   record({ phase: 'proposal', proposal_source: source, verdict: 'needs_user_decision', disposition: 'user decided' });
   const end = record({ phase: 'combined-final' });
   publish(end.fingerprint, { required_targets: { proposal: 'non-git', 'combined-final': 'non-git' } }, 'unreviewed_target');
+});
+
+test('外审旧通过不能换号覆盖新反对，迟到的旧传输轮不能倒序表决', (t) => {
+  const { home, start, run } = fixture(t);
+  installStubHelper(home);
+  const { id, record, publish, state } = start();
+  const vote = (n, attempt, approved, mid = 'msg' + n) => ({
+    reviewer: 'dot', attempt, session: 'same_lane', verdict: approved ? 'pass' : 'needs_changes',
+    dispatch_proof: {
+      task_slug: 'same_lane', request_id: 'req' + n, trusted_session_confirmed: true,
+      ...makeLedgerProofFiles(home, 'lane' + n, {
+        accepted_message_id: mid, transport_round: n, review_verdict: approved ? 'approved' : 'changes_requested',
+        review_binding: { review_id: id, phase: 'impl', round: 1, target: 'non-git', proposal_sha256: 'none', required_reviewers: ['dot'] },
+      }),
+    },
+  });
+  const first = vote(1, 1, true);
+  record(first);
+  const stop = record(vote(3, 2, false));
+  const before = bytes(state);
+  record({ ...first, attempt: 3 }, 'receipt_already_recorded');
+  record(vote(2, 3, true), 'stale_receipt_attempt');
+  record(vote(3, 3, true, 'other'), 'request_already_recorded');
+  assert.deepEqual(bytes(state), before);
+  publish(stop.fingerprint, {}, 'unreviewed_target');
+  record({ phase: 'final', round: 2 }, 'implementation_not_approved');
+  publish(record(vote(4, 3, true)).fingerprint);
+  assert.equal(run('verify', id).status, 'archived');
 });

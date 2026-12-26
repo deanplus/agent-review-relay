@@ -23,6 +23,15 @@ Example inputs for a completed, independently reviewed non-Git sample. Substitut
 
 ## Evidence and recovery
 
-- JSON input is limited to 1 MiB. Delivered reports use absolute paths, up to 2 MiB, with nonnegative P0–P3 counts. Use `verbatim` only for safe originals. For `redacted` provide only the sanitized file and a note. For `withheld` omit the file and explain the effect. Label chat copies `chat_copy_unverified`. Do not treat an unverified external copy as approval. Record `session`, `requested_model`, `reported_model`, `requested_effort` and `reported_effort` where known.
+- JSON input is limited to 1 MiB. Delivered reports use absolute paths, up to 2 MiB, with nonnegative P0–P3 counts. Use `verbatim` only for safe originals. For `redacted` provide only the sanitized file and a note. For `withheld` omit the file and explain the effect. Label chat copies `chat_copy_unverified`. An unverified chat copy must have a null verdict, even for a local role. It cannot clear an unexpected Git state. Record `session`, `requested_model`, `reported_model`, `requested_effort` and `reported_effort` where known.
 - Verdict values are `pass`, `needs_changes`, `needs_user_decision` or null. Only `complete` can pass. For `review_blocked`, `delivery_failed` or `unexpected_git_state` keep safe metadata and `missing_reason`. Omit the report, counts and verdict. Resolve Git anomalies for that reviewer and target before advancing.
-- A new attempt invalidates the prior publication. For an interrupted write, inspect the current state and use `recover <review_id>`. Reissue identical inputs only for the same attempt. Never reuse a receipt for a new attempt. An unpublished snapshot still needs an explicit decision. A held lock requires checking the owning process. Preserve ambiguous files and credentials privately. Never bulk-remove locks, relax permissions or use prior success as evidence for a changed target.
+- A new attempt invalidates the prior publication. For an interrupted write, inspect the current state and use `recover <review_id>`. Reissue identical inputs only for the same attempt. Never reuse a receipt or request for a new attempt. Within the same lane and review round, a delayed older transport round must not replace a newer decision. An unpublished snapshot still needs an explicit decision. A held lock requires checking the owning process. Preserve ambiguous files and credentials privately. Never bulk-remove locks, relax permissions or use prior success as evidence for a changed target.
+
+
+When the reviewer fixes a defect, the next round changes both the target and the single reviewer. For a handoff from the `gemini` role to `codex`, include this `group_change` in the new attempt and replace the two revision placeholders with the actual full commit IDs.
+
+```json
+{"kind":"relay_handoff","previous_target":"PREVIOUS_COMMIT","new_target":"NEW_COMMIT","prior_issues":"Describe the original defect","dispositions":{"gemini":"Explain how the revised code was checked"}}
+```
+
+Only use this form to transfer a single-reviewer repair. Dropping a required reviewer from a group requires an explicit user decision and disposition for every removed member.
