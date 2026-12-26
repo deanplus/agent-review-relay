@@ -980,7 +980,7 @@ function collectGitAnomalies(attempts: ReviewStatus[]): Map<string, string> {
     const key = a.phase + '\0' + a.reviewer;
     if (a.delivery_status === 'unexpected_git_state') {
       anomalies.set(key, a.target ?? '*');
-    } else if (a.delivery_status === 'delivered') {
+    } else if (a.delivery_status === 'delivered' && a.external_evidence?.mode !== 'unverified_non_pass') {
       const expectedTarget = anomalies.get(key);
       if (expectedTarget !== undefined && (expectedTarget === '*' || a.target === expectedTarget)) {
         anomalies.delete(key);
@@ -993,7 +993,7 @@ function collectGitAnomalies(attempts: ReviewStatus[]): Map<string, string> {
 function isRoundApproved(
   roundRows: ReviewStatus[],
   phaseId: string,
-  lastPhase: string,
+  hasSubsequentImplementation: boolean,
   opts: CheckOpts = {},
 ): boolean {
   if (roundRows.length === 0) return false;
@@ -1004,7 +1004,7 @@ function isRoundApproved(
     const decided =
       phaseId === 'proposal' &&
       last.verdict === 'needs_user_decision' &&
-      lastPhase !== 'proposal' &&
+      hasSubsequentImplementation &&
       (!opts.requireDispositionForProposal || Boolean(last.disposition));
     if (!(last.delivery_status === 'delivered' && last.coverage === 'complete' && (last.verdict === 'pass' || decided))) {
       return false;
@@ -1024,7 +1024,7 @@ function isRoundApproved(
     const decided =
       phaseId === 'proposal' &&
       row.verdict === 'needs_user_decision' &&
-      lastPhase !== 'proposal' &&
+      hasSubsequentImplementation &&
       (!opts.requireDispositionForProposal || Boolean(row.disposition));
     if (!(row.delivery_status === 'delivered' && row.coverage === 'complete' && (row.verdict === 'pass' || decided))) {
       return false;
@@ -1117,7 +1117,7 @@ function next(rows: ReviewStatus[], a: ReviewStatus, opts: CheckOpts = {}) {
           }
         }
         check(
-          isRoundApproved(latestImplRoundRows, last.phase, a.phase, opts),
+          isRoundApproved(latestImplRoundRows, last.phase, false, opts),
           'implementation_not_approved',
         );
       }
@@ -1267,7 +1267,14 @@ function checkReview<T extends ReviewStatus>(attempts: T[], pass: boolean, opts:
           }
         }
       }
-      check(isRoundApproved(roundRows, phaseId, last.phase, opts), 'unreviewed_target');
+      // Preserve pre-group readback. New decisions need an implementation after the latest proposal.
+      const subsequentImpl = phaseId === 'proposal' && (
+        !opts.enforceNewExternalEvidence && attempts.every((a) => !a.required_reviewers)
+          ? last.phase !== 'proposal'
+          : attempts.slice(attempts.lastIndexOf(roundRows.at(-1)!) + 1)
+            .some((a) => a.phase === 'impl' || /^batch[1-9]\d*$/.test(a.phase))
+      );
+      check(isRoundApproved(roundRows, phaseId, subsequentImpl, opts), 'unreviewed_target');
     }
     check(last.phase !== 'proposal' || latestRoundByPhase.size === 1, 'stale_final_target');
     check(!latestRoundByPhase.has('combined-final') || last.phase === 'combined-final', 'stale_combined_review');

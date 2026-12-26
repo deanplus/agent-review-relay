@@ -256,3 +256,156 @@ test('proposal identity, non-Git mode, failures, and report-only writes',t=>{
   }
   assert.equal(run(args,q.id,{scenario:'commit',status:1}).status,'failed');
 });
+
+test('codex read-only fails closed with permission error even when codex is absent from PATH', t => {
+  const { args, dir, plan } = fixture(t);
+  const agyOnly = join(dir, 'agy-only');
+  mkdirSync(agyOnly);
+  cpSync(join(dir, 'agy'), join(agyOnly, 'agy'));
+  const reverse = [...args];
+  reverse[1] = 'agy';
+  const envNoCodex = { PATH: agyOnly };
+  assert.match(plan(reverse, { status: 1, extraEnv: envNoCodex }).error, /codex_cli does not support verified read-only/);
+  assert.match(plan([...reverse, '--permission', 'read-only-git'], { status: 1, extraEnv: envNoCodex }).error, /read-only-git requires agy/);
+});
+
+test('read-only clauses, round/final/blocked rules, and non-Git inside repo rejection', t => {
+  const { args, common, dir, cwd, plan, invoke, target } = fixture(t);
+  const req = (request, extra = []) => [...args.slice(0, 2), '--request', request, ...args.slice(4), ...extra];
+  // agy is accepted in --user-read-only and guarded by directReadOnlyRequest
+  assert.equal(plan(req('请让 agy 只读', ['--user-read-only', '请让 agy 只读'])).mode, 'report');
+  plan(req('请让 agy 只读复审'), { status: 1 });
+  // Negated or question clauses cannot be used as read-only evidence
+  plan(req('不要只读审查', ['--user-read-only', '不要只读审查']), { status: 1 });
+  plan(req('要只读复审吗？', ['--user-read-only', '要只读复审吗']), { status: 1 });
+  // --non-git inside a Git repo is rejected
+  plan([...common, '--non-git'], { status: 1, root: cwd });
+  // Empty base..target is rejected
+  plan([...common, '--base', target, '--target', target], { status: 1 });
+  // Round 2 requires --resume or --fresh-reason; --combined requires --final and round <= 3
+  const r2 = [...args];
+  r2[5] = '2';
+  plan(r2, { status: 1 });
+  assert.equal(plan([...r2, '--fresh-reason', 'old session lost']).mode, 'report');
+  plan([...args, '--combined'], { status: 1 });
+  assert.equal(plan([...args, '--final', '--combined']).mode, 'report');
+  const r4 = [...args, '--final', '--combined'];
+  r4[5] = '4';
+  plan(r4, { status: 1 });
+  // blocked subcommand validation
+  assert.equal(invoke('blocked', ['--target', target, '--reason', 'denied', '--needs-confirmation'], { status: 2 }).status, 'blocked');
+  invoke('blocked', ['--target', target], { status: 1 });
+  invoke('blocked', ['--target', target, '--reason', 'a', '--reason', 'b'], { status: 1 });
+  // --materials-only requires non-Git directory and matching clause
+  plan([...common.slice(0, 2), '--request', '仅核查附件材料', '--round', '1', '--non-git', '--materials-only', '仅核查附件材料'], { root: dir });
+  plan([...common.slice(0, 2), '--request', '仅核查附件材料', '--round', '1', '--materials-only', '仅核查附件材料', '--base', args[7], '--target', target], { status: 1 });
+});
+
+test('dirty worktree preservation, post-run mutation detection, and unsafe-reason guards', t => {
+  const { args, cwd, git, plan, run } = fixture(t);
+  const relay = [...args, '--permission', 'unrestricted', '--mode', 'relay'];
+  // Clean tree cannot use --unsafe-reason
+  plan([...args, '--unsafe-reason', 'overlapping edits'], { status: 1 });
+  writeFileSync(join(cwd, 'tracked.txt'), 'v1');
+  writeFileSync(join(cwd, 'staged.txt'), 's1');
+  git('add', 'tracked.txt', 'staged.txt');
+  git('commit', '-qm', 'add files');
+  const newTarget = git('rev-parse', 'HEAD');
+  const baseArgs = [...args.slice(0, 8), '--target', newTarget];
+  const relayNew = [...baseArgs, '--permission', 'unrestricted', '--mode', 'relay'];
+  // Dirty tracked + staged + untracked
+  writeFileSync(join(cwd, 'tracked.txt'), 'dirty');
+  writeFileSync(join(cwd, 'staged.txt'), 'staged-dirty');
+  git('add', 'staged.txt');
+  writeFileSync(join(cwd, 'pending'), 'untracked');
+  // Approval denial cannot be disguised as --unsafe-reason, and --preserve-dirty + --unsafe-reason conflict
+  plan([...baseArgs, '--unsafe-reason', 'platform approval denied'], { status: 1 });
+  plan([...baseArgs, '--preserve-dirty', '--unsafe-reason', 'overlap'], { status: 1 });
+  // Report mode with --preserve-dirty rejects unexpected file creation
+  const pRep = plan([...baseArgs, '--preserve-dirty']);
+  assert.equal(run([...baseArgs, '--preserve-dirty'], pRep.id, { scenario: 'touch', status: 1 }).status, 'failed');
+  rmSync(join(cwd, 'changed'));
+  // Relay mode detects tampered dirty/staged/untracked files, branch switch, and detach
+  const origBranch = git('rev-parse', '--abbrev-ref', 'HEAD');
+  for (const scenario of ['mutate-dirty', 'mutate-staged', 'mutate-untracked', 'switch-branch', 'detach']) {
+    const p = plan([...relayNew, '--preserve-dirty']);
+    assert.equal(run([...relayNew, '--preserve-dirty'], p.id, { scenario, status: 1 }).status, 'failed');
+    // Restore worktree state after each scenario
+    if (scenario === 'switch-branch') {
+      git('checkout', '-q', origBranch);
+      git('branch', '-D', 'sneaky');
+    } else if (scenario === 'detach') {
+      git('checkout', '-q', origBranch);
+    } else if (scenario === 'mutate-dirty') {
+      writeFileSync(join(cwd, 'tracked.txt'), 'dirty');
+    } else if (scenario === 'mutate-staged') {
+      writeFileSync(join(cwd, 'staged.txt'), 'staged-dirty');
+      git('add', 'staged.txt');
+    } else if (scenario === 'mutate-untracked') {
+      writeFileSync(join(cwd, 'pending'), 'untracked');
+    }
+  }
+  // Exact commit preserving unrelated dirty changes succeeds
+  writeFileSync(join(cwd, 'fix.txt'), 'init');
+  git('add', 'fix.txt');
+  git('commit', '-qm', 'init fix');
+  const t2 = git('rev-parse', 'HEAD');
+  const relayClean = [...args.slice(0, 8), '--target', t2, '--permission', 'unrestricted', '--mode', 'relay', '--preserve-dirty'];
+  const ok = run(relayClean, plan(relayClean).id, { scenario: 'commit-clean' });
+  assert.equal(ok.changed, true);
+  assert.equal(ok.unexpected, false);
+});
+
+test('programmatic SitePolicy API binds wrapper identity, enforces fixed options, and rejects drift', t => {
+  const { args, dir, cwd, entry } = fixture(t);
+  const wrapper = join(dir, 'wrapper.mts');
+  const transport = join(dir, 'skills', 'agent-review-relay', 'scripts', 'vendor', 'local_cli_transport.mts');
+  writeFileSync(wrapper, `import { runCrossReview, POLICY_VERSION } from ${JSON.stringify(entry)};
+const policy = {
+  version: POLICY_VERSION,
+  entry: ${JSON.stringify(wrapper)},
+  transport: ${JSON.stringify(transport)},
+  permission: 'unrestricted',
+  mode: 'auto',
+  models: {
+    agy: { model: 'sample-agy', effort: 'medium' },
+    codex: { model: 'sample-codex', effort: 'medium' },
+  },
+  messages: {
+    scope: 'site scope',
+    materials: 'site materials',
+    reportAction: 'report {{workspace}} {{reason}}',
+    relayAction: 'relay action',
+    proposalFocus: 'proposal focus',
+    proposalReport: 'proposal report',
+    implReport: 'impl report',
+    approval: 'approve {{cwd}} {{cli}} {{model}} {{service}} {{context}} {{decision}}',
+    context: 'ctx',
+    contextProposal: 'ctx-prop',
+    contextMaterials: 'ctx-mat',
+  },
+};
+runCrossReview(process.argv.slice(2), policy).catch(e => {
+  process.stdout.write(JSON.stringify({ status: 'failed', error: e.message, retry: false }) + '\\n');
+  process.exitCode = 1;
+});
+`);
+  const env = { PATH: dir + ':' + process.env.PATH, HOME: dir, TMPDIR: dir, RECORD: join(dir, 'calls'), GIT_CONFIG_NOSYSTEM: '1' };
+  const call = (argv, status = 0) => {
+    const r = spawnSync(process.execPath, ['--experimental-strip-types', wrapper, ...argv], { cwd, env, encoding: 'utf8', timeout: 10000 });
+    assert.equal(r.status, status, r.stdout + r.stderr);
+    return r.stdout.trim().split('\n').map(x => JSON.parse(x)).at(-1);
+  };
+  const p = call(['plan', ...args]);
+  assert.equal(p.mode, 'relay');
+  assert.equal(p.permission, 'unrestricted');
+  assert.equal(p.wrapper.realpath, wrapper);
+  // Site policy rejects CLI overrides
+  call(['plan', ...args, '--mode', 'report'], 1);
+  call(['plan', ...args, '--permission', 'read-only'], 1);
+  call(['plan', ...args, '--model', 'other'], 1);
+  call(['plan', ...args, '--effort', 'high'], 1);
+  // Wrapper drift invalidates plan
+  writeFileSync(wrapper, '\n// drifted\n', { flag: 'a' });
+  call(['run', ...args, '--plan', p.id], 1);
+});

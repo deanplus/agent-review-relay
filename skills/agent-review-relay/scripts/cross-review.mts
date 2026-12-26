@@ -441,7 +441,7 @@ async function prepare(args: string[], mode: 'plan' | 'run', policy?: SitePolicy
   check(
     !user ||
       (userInstruction &&
-        /审查|复审|互审|审稿|review|审阅|审计员|reviewer|gemini|codex/i.test(userInstruction) &&
+        /审查|复审|互审|审稿|review|审阅|审计员|reviewer|agy|gemini|codex/i.test(userInstruction) &&
         /只读|禁止(?:写入|修改文件|提交)|不(?:要|得|许)?(?:写入|修改文件|提交)|read[ -]only|(?:do not|don't) (?:edit|modify) files/i.test(
           userInstruction
         )),
@@ -459,14 +459,16 @@ async function prepare(args: string[], mode: 'plan' | 'run', policy?: SitePolicy
   check([proposal, user, materials, unsafe].filter(Boolean).length <= 1, '审查例外不能叠加');
   check(!(unsafe && v['preserve-dirty']), '不能同时使用 --preserve-dirty 和 --unsafe-reason');
   const transport = inspectTransport(policy);
-  const executablePath = resolveCli(cli);
   if (permission === 'read-only-git') {
     check(cli === 'agy' && !nonGit, 'read-only-git requires agy and a trusted Git worktree');
     // Only the already pinned bundle is used here. Exclude Git overrides before inspecting HEAD.
     const api = await importVerifiedTransport(transport);
     check(api.VERIFIED_AGY_READ_ONLY_GIT_PLATFORMS?.has(process.platform), 'Unverified read-only-git platform');
     check(api.GIT_ENV_OVERRIDE_BLOCKLIST?.every(key => !process.env[key]), 'Unsafe Git environment for read-only-git');
+  } else if (permission === 'read-only') {
+    check(cli === 'agy', 'codex_cli does not support verified read-only execution. Use interactive review.');
   }
+  const executablePath = resolveCli(cli);
   const proposalFile = proposal ? readProposal(proposal) : undefined;
 
   let before: ReturnType<typeof snapshot> | undefined;

@@ -1115,3 +1115,22 @@ test('旧版按阶段解除的 Git 异常可恢复，新增通过仍须按人核
   assert.equal(run('verify-summary', sid).status, 'archived');
   publish(recovered.fingerprint, {}, 'git_anomaly_pending');
 });
+
+test('未核验外审不能解除 Git 异常并跨轮跳过核查', (t) => {
+  const { record, publish } = fixture(t).start();
+  record({ reviewer: 'dot', delivery_status: 'unexpected_git_state', source: undefined,
+    verdict: null, coverage: 'failed', preservation: null, findings_counts: null });
+  const pending = record({ reviewer: 'dot', attempt: 2, source: undefined, preservation: 'withheld',
+    note: 'no original', verdict: null, dispatch_proof: { mode: 'unverified_non_pass', reason: 'missing receipt' } });
+  publish(pending.fingerprint, { final_verdict: null }, 'git_anomaly_pending');
+  record({ reviewer: 'dot', round: 2, delivery_status: 'delivery_failed', source: undefined,
+    verdict: null, coverage: 'failed', preservation: null, findings_counts: null }, 'git_anomaly_pending');
+});
+
+test('方案用户裁决后仅录合并终审不能替代后续实施', (t) => {
+  const { start, source } = fixture(t);
+  const { record, publish } = start();
+  record({ phase: 'proposal', proposal_source: source, verdict: 'needs_user_decision', disposition: 'user decided' });
+  const end = record({ phase: 'combined-final' });
+  publish(end.fingerprint, { required_targets: { proposal: 'non-git', 'combined-final': 'non-git' } }, 'unreviewed_target');
+});
