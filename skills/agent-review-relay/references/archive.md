@@ -1,6 +1,6 @@
 # Optional local archive
 
-Ask before retaining reports beyond the current handoff. Run `node --experimental-strip-types /absolute/path/to/scripts/review-archive.mts` with the commands below from the actual reviewed workspace. It creates or reuses `~/.agents/reviews`, outside the workspace and Git common directory. Keep this store private (0700 directories, 0600 files, no symlinks). Git worktrees share a project identity. In non-Git directories identity follows the real path. Do not move, claim or overwrite another archive.
+Confirm the retention policy before retaining reports beyond the current handoff. Run `node --experimental-strip-types /absolute/path/to/scripts/relay.mts archive` with the commands below from the actual reviewed workspace. It creates or reuses `~/.agents/reviews`, outside the workspace and Git common directory. Keep this store private (0700 directories, 0600 files, no symlinks). Git worktrees share a project identity. In non-Git directories identity follows the real path. Do not move, claim or overwrite another archive.
 
 Local reviews need Node built-ins and Git for Git identity. For Dot or Grok ledger proof, [external review](dispatch.md) additionally needs Python 3 and compatible `agent-dispatch`. The v1 role `gemini` identifies the `agy` side. Other review roles are `codex`, `dot` and `grok`. Publication also accepts author `mixed`. Keep requested and reported models and effort separate. Fixed headings in the v1 archive are in Chinese for byte compatibility.
 
@@ -35,3 +35,11 @@ When the reviewer fixes a defect, the next round changes both the target and the
 ```
 
 Only use this form to transfer a single-reviewer repair. Dropping a required reviewer from a group requires an explicit user decision and disposition for every removed member.
+
+## Selecting and maintaining records
+
+The caller records CLI and asynchronous reviews. In an interactive review agree who owns the record and return its location. Follow [the workflow](workflow.md) for destination precedence. For an in-project record use a self-contained document, relative links and the project's designated directory. Check sensitive content and `git check-ignore` before any approved commit. Never move prior reports. If both destinations are authorized, also record the in-project location in `in_repo_record`. Keep exclusive destinations exclusive.
+
+Start each round's attempts at 1 and increment consecutively. Record supplemental evidence, renewed delivery and recovery as new attempts. Deduplicate findings across attempts. Keep actual and requested session, client, model and effort facts distinct. Report the baseline, revisions, commands, limitations, evidence, resolutions and outstanding checks. If splitting an existing implementation into batches, keep `impl` and `final` for the first batch. Start the new one at `batch2`. Accept the latest implementation before starting its final at the next round number.
+
+An unexpected Git state must be investigated and resolved by the same reviewer for the same phase and target. Do not advance using an unrelated success. For `recover_first` or `recover_required` inspect the snapshot and run `recover`. Preserve staged recovery files. On `replay_record_required`, supply the original identical attempt input and recover again. Stop on evidence conflicts. Recheck both publication files before cleanup. For cross-project analysis prefer verified, disclosure-safe summaries. Never infer approval from pending, unverified or legacy summaries.

@@ -24,6 +24,8 @@ Paste the [handoff](skills/agent-review-relay/references/handoff.md) into an aut
 
 ## Optional integrations
 
+The [review workflow](skills/agent-review-relay/references/workflow.md) and all local commands ship in the Skill. Use `scripts/relay.mts` for planning, running, recording a blocked review or managing an archive. A trusted user instruction can opt into a [personal profile](skills/agent-review-relay/references/profile.md) with explicit `--profile`. No project configuration activates it.
+
 | Path | Requirements and limits |
 | --- | --- |
 | [Local CLI](skills/agent-review-relay/references/local-cli.md) | Node.js 22.6+ with type stripping, Git, trusted PATH and an authenticated reviewer CLI. Experimental. `agy` 1.6.4 supports file-only review. Trusted Git queries additionally require macOS. `codex` CLI currently requires explicit unrestricted execution. No automatic fallback. |

@@ -24,8 +24,8 @@ test('transport matches the reviewed pin and every reference stays inside the Sk
     }
   }
   visit(join(root,'SKILL.md'));
-  for (const name of ['handoff','archive','dispatch','local-cli']) {
+  for (const name of ['workflow','profile','handoff','archive','dispatch','local-cli']) {
     assert.ok(seen.has(join(root,'references',name+'.md')));
   }
-  for (const name of ['cross-review','review-archive']) assert.ok(existsSync(join(root,'scripts',name+'.mts')));
+  for (const name of ['relay','cross-review','review-archive']) assert.ok(existsSync(join(root,'scripts',name+'.mts')));
 });

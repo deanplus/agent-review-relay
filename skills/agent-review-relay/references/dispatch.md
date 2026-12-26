@@ -25,3 +25,11 @@ For a ledger attempt supply the following object as the record's `dispatch_proof
 ```json
 {"mode":"ledger","ledger":"/absolute/private/ledger.json","verify_receipt_json":"/absolute/private/verified.json","task_slug":"sample_review","request_id":"request_1","trusted_session_confirmed":true}
 ```
+
+## Rounds and write access
+
+Use a separate task slug per phase, batch and peer. Start even a single-batch final with a new slug and fresh session. A transport limit of five rounds per slug is independent of the review limits. For example, a final may begin at transport round 1 and implementation round 3. Keep the review ID across phases and channels.
+
+Include the request, corrections, phase, base, target, preserved work, authorized evidence, workspace permission, return format and stop conditions. Proposals and remote peers are always report-only. For an expressly authorized reachable local repair, arrange one writer. Snapshot branch, HEAD and pending files before sending. Pause local edits until receipt. Verify the same branch and pending state, then either an unchanged HEAD or one exact child with the claimed hash, scope and validation. If the state differs preserve the evidence and resolve the anomaly. Never give simultaneous writers the same tree.
+
+A delivery requesting changes stays a request for changes even if the caller later accepts a repair. Record the reverse check separately. Local approval does not authorize a closure notice, cancellation or silent cleanup of an external review. Follow the transport's explicit authorization and closure contract. If the channel requires a human send or confirmation, do not simulate it.

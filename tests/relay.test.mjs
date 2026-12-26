@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
+  chmodSync,
   existsSync,
+  linkSync,
   realpathSync,
   cpSync,
   symlinkSync,
@@ -83,7 +86,7 @@ if (args[0] === 'exec') {
 if (mode === 'nonzero') process.exitCode = 7;
 `;
 
-function fixture(t) {
+function fixture(t, script = 'cross-review.mts') {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'review test-')));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const cwd = join(dir, 'work tree');
@@ -91,7 +94,7 @@ function fixture(t) {
   mkdirSync(cwd);
   const install = join(dir, 'skills', 'agent-review-relay');
   cpSync(skill, install, { recursive: true });
-  const entry = join(install, 'scripts', 'cross-review.mts');
+  const entry = join(install, 'scripts', script);
   for (const name of ['agy', 'codex']) writeFileSync(join(dir, name), stub, { mode: 0o700 });
   const env = {
     PATH: dir + ':' + process.env.PATH,
@@ -409,3 +412,104 @@ runCrossReview(process.argv.slice(2), policy).catch(e => {
   writeFileSync(wrapper, '\n// drifted\n', { flag: 'a' });
   call(['run', ...args, '--plan', p.id], 1);
 });
+
+function installed(t) {
+  const ctx = fixture(t, 'relay.mts');
+  const { dir, entry, invoke } = ctx;
+  const skills = join(dir, '.agents', 'skills');
+  mkdirSync(skills, {recursive:true});
+  symlinkSync(join(dir,'skills','agent-review-relay'), join(skills,'agent-review-relay'));
+  const scripts = join(skills,'agent-dispatch','scripts');
+  mkdirSync(scripts, {recursive:true});
+  const transport = join(scripts,'local_cli_transport.mts');
+  cpSync(join(skill,'scripts','vendor','local_cli_transport.mts'),transport);
+  const folder = join(dir,'.config','agent-review-relay');
+  mkdirSync(folder,{recursive:true, mode:0o700});
+  const policy = join(folder,'policy.json');
+  const settings = {
+    version:1, permission:'unrestricted', mode:'auto',
+    cliSha256:createHash('sha256').update(readFileSync(entry)).digest('hex'),
+    models:{agy:{model:'example-a',effort:'high'},codex:{model:'example-b',effort:'medium'}},
+    messages:{
+      scope:'Sample workspace', materials:'Sample materials', reportAction:'Report only {{reason}}',
+      context:'Sample', contextProposal:'Draft', contextMaterials:'Documents',
+      approval:'Confirm {{cli}} {{model}} {{service}} {{cwd}} {{context}} {{decision}}',
+    },
+  };
+  const save = () => writeFileSync(policy,JSON.stringify(settings),{mode:0o600});
+  const personal = (args,status=0) => invoke('--profile',args,{status,extraEnv:{AGENT_DISPATCH_LOCAL_CLI:undefined}});
+  return {...ctx,policy,settings,save,personal,folder,transport};
+}
+
+test('explicit profile preserves both routes and cannot silently replace the public default', t => {
+  const {args,common,plan,invoke,save,personal,entry,transport,launches,target}=installed(t);
+  personal(['plan',...args],1);
+  save();
+  assert.equal(plan().permission,'read-only');
+  const p=personal(['plan',...args]);
+  assert.equal(p.permission,'unrestricted');
+  assert.equal(p.mode,'relay');
+  assert.equal(p.transport.realpath,transport);
+  assert.equal(p.reviewer.model,'example-a');
+  assert.equal(p.wrapper.realpath,entry);
+  const reverse=args.slice();
+  reverse[1]='agy';
+  const q=personal(['plan',...reverse]);
+  assert.equal(q.reviewer.cli,'codex');
+  assert.equal(q.reviewer.model,'example-b');
+  for (const [opts,id] of [[args,p.id],[reverse,q.id]]) {
+    assert.equal(personal(['run',...opts,'--plan',id]).unexpected,false);
+  }
+  const proposal=personal(['plan',...common,'--target',target,'--proposal',entry]);
+  assert.equal(proposal.mode,'read-only');
+  assert.equal(proposal.permission,'unrestricted');
+  assert.equal(launches().length,2);
+  for (const cmd of ['archive','blocked','name','--profile']) personal([cmd,...args],1);
+  plan([...args,'--profile'],{status:1});
+  personal(['plan',...args,'--permission','unrestricted'],1);
+  invoke('--profile',['plan',...args],{status:1}); // explicit missing transport wins
+  assert.ok(invoke('archive',['--help']).usage);
+});
+
+test('profile rejects unsafe files, stale plans and unreviewed versions before launch', t => {
+  const {save,policy,folder,settings,entry,transport,args,personal,plan,launches,invoke}=installed(t);
+  const reject = () => personal(['plan',...args],1);
+  save();
+  const p=personal(['plan',...args]);
+  settings.messages.approval+=' revised';
+  save();
+  personal(['run',...args,'--plan',p.id],1);
+  chmodSync(folder,0o755); reject(); chmodSync(folder,0o700);
+  chmodSync(policy,0o644); reject(); chmodSync(policy,0o600);
+  chmodSync(transport,0o666); reject(); chmodSync(transport,0o644);
+  writeFileSync(policy,'{"private-example":');
+  assert.doesNotMatch(reject().error,/private-example/);
+  assert.equal(plan().mode,'report');
+  assert.equal(invoke('blocked',['--target','test','--reason','denied'],{status:2}).status,'blocked');
+  save();
+  linkSync(policy,policy+'.link'); reject();
+  rmSync(policy); symlinkSync(policy+'.link',policy); reject();
+  rmSync(policy); save();
+  settings.extra=true; save(); reject(); delete settings.extra;
+  settings.messages.relayAction='unexpected'; save(); reject(); delete settings.messages.relayAction;
+  save();
+  writeFileSync(entry,'\n// replacement\n',{flag:'a'});
+  assert.match(reject().error,/reviewed Skill/);
+  assert.deepEqual(launches(),[]);
+});
+
+for (const script of ['review-archive.mts','cross-review.mts']) {
+  test('entry verifies '+script+' before evaluation', t => {
+    const {dir,invoke}=installed(t);
+    const scripts=join(dir,'skills','agent-review-relay','scripts');
+    const file=join(scripts,script);
+    const reject=()=>script==='review-archive.mts'
+      ? invoke('archive',['--help'],{status:1}) : invoke('blocked',['--target','a','--reason','b'],{status:1});
+    chmodSync(scripts,0o777); reject(); chmodSync(scripts,0o700);
+    writeFileSync(file,"import {writeFileSync} from 'node:fs';writeFileSync('../executed','unexpected');");
+    reject();
+    assert.ok(!existsSync(join(dir,'executed')));
+    rmSync(file); symlinkSync(join(skill,'scripts',script),file); reject();
+    rmSync(file); reject();
+  });
+}

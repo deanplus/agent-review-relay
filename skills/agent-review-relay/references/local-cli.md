@@ -1,6 +1,8 @@
 # Local review CLI
 
-From the root of the project under review, point `relay` at the installed `scripts/cross-review.mts`. Use Node.js 22.6+ with `--experimental-strip-types` and Git. Use authenticated clients, a trusted installation, trusted PATH and an approved workspace. A plan inspects local Git state, reads supplied files and can probe the client version. Only `run` sends a review.
+From the root of the project under review, point `relay` at the installed `scripts/relay.mts`. Use Node.js 22.6+ with `--experimental-strip-types` and Git. Use authenticated clients, a trusted installation, trusted PATH and an approved workspace. A plan inspects local Git state, reads supplied files and can probe the client version. Only `run` sends a review.
+
+For explicit personal settings see [profile.md](profile.md). Otherwise use the public commands below. Never add `--profile` to a public command automatically.
 
 ## Choose both levels before running
 
@@ -21,7 +23,7 @@ Restricted profiles are verified only within their stated limits. Existing clien
 For a trusted Git worktree on a supported Mac, review the last commit:
 
 ```bash
-relay="$HOME/.agents/skills/agent-review-relay/scripts/cross-review.mts"
+relay="$HOME/.agents/skills/agent-review-relay/scripts/relay.mts"
 args=(--author codex --request 'Independently review the last change.' --round 1
       --base "$(git rev-parse HEAD^)" --target "$(git rev-parse HEAD)"
       --permission read-only-git)
@@ -41,3 +43,13 @@ node --experimental-strip-types "$relay" run "${args[@]}" --plan 'PASTE_THE_CHEC
 Parse newline-delimited JSON. Require a successful exit, a matching session, `received`, no unexpected changes and a nonempty report. `started` alone is insufficient. Confirm the reported target and any new commit yourself. For errors check bounded diagnostics and the actual worktree before any authorized recovery. Keep failed evidence private.
 
 Read `received.report` (temporary private file, mode 0600), deliver the conclusion and verify any requested archive. Then remove only that attempt's report and empty private directory. No persistent archive is created by the launcher.
+
+## Approval, retries and interruptions
+
+Check installed client capabilities and authentication at setup and after upgrades. Inspect the emitted command, working directory, prompt, permission, transport, destination and approval text. Reuse the exact argument vector and plan ID. Follow host approval requirements with the actual approval text. A scoped standing grant can cover a repeated request, subject to current platform rules. Do not infer a new authorization from the plan.
+
+On a pending decision preserve the workspace. If the host refuses the launch before it starts, run `blocked` with the exact target and a safe description of the actual refusal. Add `--needs-confirmation` only if a new decision about a specific risk is required. State what was declined, the risk, the unreviewed scope and what would allow it. Do not shrink the scope, change the provider, bypass a denial or request the same consent again.
+
+Keep a pollable process. Check the initial launch within 10 seconds and subsequent status at intervals of at most 60 seconds. Stream fragments indicate activity only. Check the exit status, terminal event, final response type, UTF-8 byte count and Git state. Never assemble a report from deltas. Missing, blank or malformed responses and nonzero exits fail even after a start event. Diagnostics omit content and cannot establish upstream causes. If Git state is unavailable, inspect manually. Any unexpected state takes precedence over a delivered report. Preserve it for investigation.
+
+Before retrying, check for a commit, pending edits, changed evidence and session identity. Keep the same round on recovery or supplemental evidence. Supply the actual UUID with `--resume` and separate context with `--handoff`, including for same-round recovery of a final. Never substitute a different target under an existing attempt.
