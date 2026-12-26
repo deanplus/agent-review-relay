@@ -34,4 +34,8 @@ Inspect the full local plan before approving any transfer. Requests, plans, comm
 
 ## Development
 
-Use `pnpm install --frozen-lockfile` and `pnpm test` in the checkout. Tests use synthetic repositories, stub clients and temporary homes. Runtime scripts need no package installation. See [transport provenance](skills/agent-review-relay/scripts/vendor/UPSTREAM.md) for local-use and redistribution limits.
+Use `pnpm install --frozen-lockfile` and `pnpm test` in the checkout. Tests use synthetic repositories, stub clients and temporary homes. Runtime scripts need no package installation.
+
+## License
+
+Agent Review Relay is licensed under the [MIT License](LICENSE). The standalone Skill includes [its license](skills/agent-review-relay/LICENSE) and the [MIT notice for the bundled agent-dispatch transport](skills/agent-review-relay/scripts/vendor/LICENSE). See [transport provenance](skills/agent-review-relay/scripts/vendor/UPSTREAM.md) for the exact source revision.

@@ -1,5 +1,6 @@
 ---
 name: agent-review-relay
+license: MIT
 description: Coordinate independent cross-review, second opinions, and alternating reviewer fixes for plans, code, documents, or research. Use for explicit requests such as 交叉复审、互审、独立复核、接力修复, or when a configured review workflow calls for a separate reviewer. Skip routine self-checks and general explanations.
 ---
 
