@@ -118,7 +118,12 @@ function profile() {
     keys.every(k => Object.hasOwn(settings, k)), 'Unexpected profile fields');
   const { cliSha256, messages, ...policy } = settings;
   check(cliSha256 === digest(entry), 'Profile does not match the reviewed Skill version');
-  check(messages && typeof messages === 'object' && !Object.keys(procedure).some(k => Object.hasOwn(messages, k)),
+  check(policy.models && typeof policy.models === 'object' &&
+    ['agy', 'codex'].every(k => Object.hasOwn(policy.models, k) &&
+      typeof policy.models[k]?.model === 'string' && /^[A-Za-z0-9][A-Za-z0-9_./:@+-]*$/.test(policy.models[k].model) &&
+      typeof policy.models[k]?.effort === 'string' && /^(none|minimal|low|medium|high|xhigh|max)$/.test(policy.models[k].effort)),
+    'Invalid profile models');
+  check(messages && typeof messages === 'object' && !Array.isArray(messages) && !Object.keys(procedure).some(k => Object.hasOwn(messages, k)),
     'Unexpected profile message fields');
   return { ...policy, messages: { ...messages, ...procedure }, entry, transport: transport(home) };
 }

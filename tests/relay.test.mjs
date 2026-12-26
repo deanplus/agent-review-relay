@@ -492,6 +492,8 @@ test('profile rejects unsafe files, stale plans and unreviewed versions before l
   rmSync(policy); save();
   settings.extra=true; save(); reject(); delete settings.extra;
   settings.messages.relayAction='unexpected'; save(); reject(); delete settings.messages.relayAction;
+  settings.models.codex.model=''; save(); reject(); settings.models.codex.model='example-b';
+  settings.models.codex.effort='invalid'; save(); reject(); settings.models.codex.effort='medium';
   save();
   writeFileSync(entry,'\n// replacement\n',{flag:'a'});
   assert.match(reject().error,/reviewed Skill/);
