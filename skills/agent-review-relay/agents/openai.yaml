@@ -1,0 +1,4 @@
+interface:
+  display_name: "Agent Review Relay"
+  short_description: "Coordinate independent reviews and verify fixes"
+  default_prompt: "Use $agent-review-relay to arrange an independent review of this change and track the evidence for each finding."
