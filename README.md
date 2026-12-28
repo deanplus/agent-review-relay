@@ -6,21 +6,36 @@ Start with two sessions. The interactive workflow needs no CLI, service, mailbox
 
 ## Install locally
 
-Copy just [the Skill folder](skills/agent-review-relay/) into a supported skills directory. For example, from this checkout on a POSIX host, with the target name unused:
+For Codex, use Git and a POSIX shell to copy [the Skill folder](skills/agent-review-relay/) into your personal skills directory. If you already have a checkout, start at its root and skip the first two commands. The copy step stops if the destination already exists.
 
 ```sh
+git clone https://github.com/deanplus/agent-review-relay.git
+cd agent-review-relay
 mkdir -p "$HOME/.agents/skills"
 test ! -e "$HOME/.agents/skills/agent-review-relay" && test ! -L "$HOME/.agents/skills/agent-review-relay" &&
   cp -R skills/agent-review-relay "$HOME/.agents/skills/"
 ```
 
-Alternatively, use a symlink to that folder or a compatible installer, for example `pnpm dlx skills add "$PWD" --skill agent-review-relay`. Review the installer and choose the desired agents. Reload skill discovery in your client. No installation script changes global instructions. To uninstall, remove only the installed folder or link. Existing reports and archives remain yours.
+Open a new Codex session and check that `agent-review-relay` appears in the skill picker. For other clients, use their own skills directory and reload skill discovery.
 
-## Try it
+Alternatively, use a symlink to that folder or a compatible installer, for example `pnpm dlx skills add "$PWD" --skill agent-review-relay`. Review the installer and choose the desired agents. No installation script changes global instructions. To uninstall, remove only the installed folder or link. Existing reports and archives remain yours.
 
-“Use agent-review-relay to get an independent review of this draft. Prepare a handoff for a separate session. Don't send it or implement anything.”
+## Try a two-session review
 
-Paste the [handoff](skills/agent-review-relay/references/handoff.md) into an authorized, independent session with access to the draft. Bring the response back for evidence and version checks. If the reviewer changes code with permission, the original author checks the complete new revision. A delivery receipt cannot approve a change.
+Paste this into the first session. The draft is fictional and safe to share.
+
+```text
+Use $agent-review-relay to prepare an independent review of draft-v1.
+Include the exact draft in a report-only handoff. Do not send it or edit it.
+
+draft-v1
+Keep each backup for at least seven days.
+Delete every backup 24 hours after creation.
+```
+
+1. Check the [handoff](skills/agent-review-relay/references/handoff.md) for the version, both sentences and the report-only instruction. For a file, include a SHA-256 digest of the exact bytes and provide access to the file.
+2. Paste the completed handoff into a separate, authorized session. Ask it to identify the version, quote the conflicting requirements and give a verdict. A reviewer should flag that deleting a backup after one day prevents keeping it for seven.
+3. Bring the reply back to the first session and ask it to check the finding against `draft-v1`. Expect a request for changes. If you revise the draft, give it a new version and have that version checked separately.
 
 ## Optional integrations
 
