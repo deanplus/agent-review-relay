@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const entry = realpathSync(fileURLToPath(import.meta.url));
 const pins = {
-  'cross-review.mts': '5307802f0b87845d7403ab26931053416eac031dce601361bbe6b7ad937fa901',
+  'cross-review.mts': '8ed7c18721afda5f89c7d1327aa2636298fd26ab9ffb3d801c2bad962653e2be',
   'review-archive.mts': '82402e1df55ec8cd9926195fdc8cf999d438ad50c823e1d56cf4dbab150ef8f8',
 };
 

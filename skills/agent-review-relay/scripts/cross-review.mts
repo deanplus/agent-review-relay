@@ -358,12 +358,13 @@ function readRegular(file: string, expected: Stats) {
 }
 
 function worktreeSnapshot(root: string, list: string) {
-  check(realpathSync(git('rev-parse', '--show-toplevel')) === root, '工作树根目录已变化');
+  const canonicalRoot = realpathSync.native(root);
+  check(realpathSync.native(git('rev-parse', '--show-toplevel')) === canonicalRoot, '工作树根目录已变化');
   const st = lstatSync(list);
-  const location = realpathSync(list);
-  const common = realpathSync(git('rev-parse', '--git-common-dir'));
+  const location = realpathSync.native(list);
+  const common = realpathSync.native(git('rev-parse', '--git-common-dir'));
   check(st.isFile() && st.nlink === 1 && st.uid === process.getuid?.() && !(st.mode & 0o077) &&
-    !location.startsWith(root + '/') && !location.startsWith(common + '/') && st.size <= 128 * 1024, '需仓外私有普通文件作为路径清单');
+    !location.startsWith(canonicalRoot + '/') && !location.startsWith(common + '/') && st.size <= 128 * 1024, '需仓外私有普通文件作为路径清单');
   let paths: unknown;
   try { paths = JSON.parse(utf8.decode(readRegular(list, st))); }
   catch { throw new Error('路径清单须为 UTF-8 JSON'); }
@@ -374,8 +375,8 @@ function worktreeSnapshot(root: string, list: string) {
   const head = git('rev-parse', 'HEAD');
   const ref = currentRef(root);
   const files = paths.sort().map((path: string) => {
-    const full = join(root, path);
-    let file = root;
+    const full = join(canonicalRoot, path);
+    let file = canonicalRoot;
     for (const part of path.split('/')) {
       file = join(file, part);
       const info = lstatSync(file, { throwIfNoEntry: false });
@@ -386,7 +387,7 @@ function worktreeSnapshot(root: string, list: string) {
         return { path, sha256: null };
       }
       if (file === full) {
-        check(info.isFile() && !file.startsWith(common + '/'), '目标必须是工作树普通文件');
+        check(info.isFile() && realpathSync.native(file) === full && !file.startsWith(common + '/'), '目标必须是工作树普通文件');
         return { path, sha256: sha256(readRegular(file, info)) };
       }
       check(info.isDirectory(), '路径含链接或非目录');

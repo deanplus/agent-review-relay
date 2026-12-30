@@ -584,7 +584,7 @@ test('worktree refuses unsafe lists, links, missing paths and conflicting modes'
   rmSync(join(cwd,'linked'));
   const opts = [...common,'--target',git('rev-parse','HEAD'),'--handoff','Check any deletions','--worktree',list];
   for (const paths of [[], {}, [null], ['../private.json'], [file], ['.git/config'], ['.Git/HEAD'],
-    ['missing'], ['linked'], ['escape/private.json'], ['pending','pending'], ['pending/../pending']]) {
+    ['missing'], ['linked'], ['escape/private.json'], ['pending','pending'], ['pending','Pending'], ['Pending'], ['pending/../pending']]) {
     writeFileSync(list, JSON.stringify(paths), {mode:0o600});
     plan(opts, {status:1});
   }
