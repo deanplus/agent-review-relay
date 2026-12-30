@@ -27,6 +27,8 @@ Only proceed under implementation authority. If new evidence overturns a premise
 
 Cover the producer, consumers and regression tests of a shared contract together. Batch independently verifiable changes when useful. Reproduce the failure or demonstrate the new behavior, run relevant checks that exist in the repository, inspect formatting and run `git diff --check`. Record commands, results, failures and omitted checks.
 
+For [uncommitted work](local-cli.md#review-uncommitted-files), skip the commit relay. List the actual files and decisive inputs. Preserve prior bytes when attribution or a precise delta matters. Keep edits with the author.
+
 For an authorized Git relay, record the original base and commit the isolated change as C1. Preserve each revision separately. Before each handoff and commit:
 
 1. Verify the actual root, branch, HEAD, staged, unstaged and untracked changes. Inspect both `git diff --cached` and `git diff`, including untracked content relevant to the task. Preserve unrelated work and coordinate exclusive access.
@@ -35,7 +37,7 @@ For an authorized Git relay, record the original base and commit the isolated ch
 
 ## 4. Review the implementation and evidence
 
-Start a fresh implementation session even when the proposal reviewer is available. Give the [handoff](handoff.md) with the original request, approved constraints and exact base..C1. For the CLI put the constraints in `--handoff`. Do not include the author's assessment or pass claims. Verify conformance to agreed decisions and report new counterexamples. When there was no design review, challenge the direction first.
+Start a fresh implementation session even when the proposal reviewer is available. Give the [handoff](handoff.md) with the original request, approved constraints and the exact base..C1 or scoped worktree version. For the CLI put the constraints in `--handoff`. Do not include the author's assessment or pass claims. Verify conformance to agreed decisions and report new counterexamples. When there was no design review, challenge the direction first.
 
 Read the actual change and follow its callers and data through to the observable result. Check invariants on both sides of guards, errors, cancellation, timeouts, concurrency, resource release, old data, restarts, deduplication and readback as applicable. Test boundary values and negative cases. Check whether evidence describes the same event, revision and runtime. Separate static inference, local reproduction and observed operation. Seek disconfirming evidence.
 
@@ -49,5 +51,7 @@ Classify each decisive claim as independently verified, comparison only or unver
 ## Final decision
 
 For related batches, major repairs across modules or high-risk state transitions, review the complete range from before the earliest related change in a fresh independent session. Include combined failure scenarios. A clean independent review already covering that exact range and unchanged evidence can be reused. A single-batch final continues the implementation count after approval. A combined final starts at 1 and has a separate three-round limit. Every new fix still needs independent acceptance of its delta and the whole result.
+
+Record acceptance in the disposition. An unchanged approval needs no extra notification unless the channel requires one. Send revised work, changed constraints or decisive new evidence back for verification. When the reviewer made a repair and the other party accepted the delta and whole result, stop unless further edits, disputes or required finals remain.
 
 Confirm final revision, required reviewers, actual coverage and disposition of every issue. Resolve disagreement on evidence or obtain an explicit decision. A waiver is not an independent pass. Report missing decisions and pending reviews as such. Follow the selected archive policy, verify the records and preserve previous attempts. Check the release target against the reviewed version. Publishing code, deployment, production writes, transactions and external messages require their own authority.

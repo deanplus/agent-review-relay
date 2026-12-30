@@ -262,6 +262,33 @@ const brief = (v: unknown) => v == null ? null : text(v, 256);
 const target = (v: unknown, git: boolean) =>
   git ? token(v, /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/) : one(v, 'non-git');
 
+// Only local implementation/final attempts may identify uncommitted files.
+// Keep target() strict for dispatch proofs and both sides of a repair handoff.
+function attemptTarget(value: unknown, git: boolean, stage: string, reviewer: string) {
+  if (git && stage !== 'proposal' && (reviewer === 'gemini' || reviewer === 'codex') &&
+      typeof value === 'string' && value.startsWith('wt:')) {
+    return token(value, /^wt:(?:[a-f0-9]{40}|[a-f0-9]{64}):[a-f0-9]{64}$/);
+  }
+  return target(value, git);
+}
+
+function worktreeEvidence(input: unknown, version: string) {
+  const raw = object(input, 'files indexSha256');
+  check(Array.isArray(raw.files) && raw.files.length, 'missing_worktree_files');
+  let previous = '';
+  const files = raw.files.map(item => {
+    const file = object(item, 'path sha256');
+    const path = text(file.path);
+    check(path > previous && !/[\\\x00-\x1f]/u.test(path) && path.split('/').every(part =>
+      part && part !== '.' && part !== '..' && part.toLowerCase() !== '.git'), 'invalid_worktree_path');
+    previous = path;
+    return { path, sha256: file.sha256 === null ? null : token(file.sha256, sha) };
+  });
+  const evidence = { files, indexSha256: token(raw.indexSha256, sha) };
+  check(version.endsWith(':' + digest(JSON.stringify(evidence))), 'worktree_digest_mismatch');
+  return evidence;
+}
+
 const dispatchSlugRe = /^[a-z0-9_]{1,48}$/;
 const dispatchReqIdRe = /^[a-z0-9_]{1,64}$/;
 const dispatchAgentIdRe = /^[a-z0-9_]{1,32}$/;
@@ -915,8 +942,9 @@ function attempt(raw: Json, id: string, isGit: boolean) {
     required_reviewers?: string[];
     external_evidence?: ExternalEvidence;
     group_change?: GroupChange;
+    worktree?: ReturnType<typeof worktreeEvidence>;
   } = {
-    ...ref, target: target(raw.target, isGit), session: brief(raw.session),
+    ...ref, target: attemptTarget(raw.target, isGit, phaseId, reviewer), session: brief(raw.session),
     requested_model: brief(raw.requested_model), reported_model: brief(raw.reported_model),
     requested_effort: brief(raw.requested_effort), reported_effort: brief(raw.reported_effort),
     delivery_status: delivery, verdict, coverage: grade, disposition: raw.disposition == null ? null : text(raw.disposition),
@@ -949,6 +977,10 @@ function attempt(raw: Json, id: string, isGit: boolean) {
       );
     }
   }
+  if (row.target.startsWith('wt:')) {
+    check(!row.required_reviewers?.some(role => externalRoles.has(role)), 'external_worktree_review');
+    row.worktree = worktreeEvidence(raw.worktree, row.target);
+  } else check(raw.worktree === undefined, 'unexpected_worktree');
   if (raw.group_change !== undefined) {
     row.group_change = parseGroupChange(raw.group_change, isGit);
   }
@@ -1167,7 +1199,7 @@ function source(path: unknown, limit: number) {
 const recordAllowedKeys =
   'phase round attempt reviewer target session requested_model reported_model requested_effort ' +
   'reported_effort delivery_status coverage verdict disposition preservation note findings_counts ' +
-  'source proposal_source proposal_sha256 required_reviewers group_change dispatch_proof';
+  'source proposal_source proposal_sha256 required_reviewers group_change dispatch_proof worktree';
 
 function ingestNew(input: Json, p: Project, id: string) {
   object(input, recordAllowedKeys);
@@ -1186,7 +1218,7 @@ function ingestNew(input: Json, p: Project, id: string) {
   const phaseId = phase(raw.phase);
   const roundNum = integer(raw.round);
   const reviewer = one(raw.reviewer, roles);
-  const targetVal = target(raw.target, p.git);
+  const targetVal = attemptTarget(raw.target, p.git, phaseId, reviewer);
   const delivery = one(raw.delivery_status, deliveries);
   const reqRevs = raw.required_reviewers === undefined ? [reviewer] : requiredReviewers(raw.required_reviewers, reviewer);
   raw.required_reviewers = reqRevs;
@@ -1317,10 +1349,17 @@ function publication(input: unknown, attempts: Attempt[], git: boolean, opts: Ch
   const raw = object(input, 'task author body final_target required_targets final_verdict final_coverage in_repo in_repo_record');
   const verdict = raw.final_verdict === null ? null : one(raw.final_verdict, verdicts);
   const grade = one(raw.final_coverage, coverage);
-  const end = target(raw.final_target, git);
-  const required = object(raw.required_targets);
-  for (const [k, v] of Object.entries(required)) { phase(k); target(v, git); }
   check(attempts.length, 'empty_review');
+  const last = attempts.at(-1)!;
+  const end = attemptTarget(raw.final_target, git, last.phase, last.reviewer);
+  if (end.startsWith('wt:')) check(end === last.target, 'stale_final_target');
+  const required = object(raw.required_targets);
+  for (const [k, v] of Object.entries(required)) {
+    phase(k);
+    if (typeof v === 'string' && v.startsWith('wt:')) {
+      check(attempts.some(a => a.phase === k && a.target === v), 'unreviewed_target');
+    } else target(v, git);
+  }
   const latestRounds = checkReview(attempts, verdict === 'pass', { ...opts, requireDispositionForProposal: true });
   if (verdict === 'pass') {
     check(grade === 'complete' && latestRounds.size === Object.keys(required).length, 'incomplete_review');

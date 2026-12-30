@@ -36,15 +36,38 @@ Review the installation independently before trusting it. Verify the package and
 
 ## Daily use
 
-From the actual workspace root use the same arguments as the [local CLI](local-cli.md), omitting permission, mode, model and effort overrides. Put the standalone flag **before** the action in both calls.
+From the actual root, first choose retention. With the private archive selected, **initialize before the first attempt in either direction**. The caller keeps the IDs, records every attempt, publishes the decision and checks both outputs before cleanup. Skip the archive commands if retention is off or another destination is required.
+
+The following Bash example covers one local implementation review. Choose the actual author once. Use the installed entry without permission, mode, model or effort overrides.
 
 ```bash
-relay="$HOME/.agents/skills/agent-review-relay/scripts/relay.mts"
-args=(--author codex --round 1 --request 'Review this change.'
+review_relay() { node --experimental-strip-types "$HOME/.agents/skills/agent-review-relay/scripts/relay.mts" "$@"; }
+private_dir=$(mktemp -d) || exit 1
+review_relay archive init sample-change
+# Save the returned IDs
+review_id=REPLACE_REVIEW_ID
+summary_id=REPLACE_SUMMARY_ID
+
+author=codex  # Codex sends to agy. Archive author codex, reviewer gemini.
+# author=agy  # agy sends to Codex. Archive author gemini, reviewer codex.
+args=(--author "$author" --round 1 --request 'Review this change.'
       --base "$(git rev-parse HEAD^)" --target "$(git rev-parse HEAD)")
-node --experimental-strip-types "$relay" --profile plan "${args[@]}"
-# Only after inspecting the plan and obtaining the required approval
-node --experimental-strip-types "$relay" --profile run "${args[@]}" --plan 'CHECKED_ID'
+review_relay --profile plan "${args[@]}"
+# Inspect the full plan and obtain any required approval
+review_relay --profile run "${args[@]}" --plan 'CHECKED_ID'
 ```
 
-Use `--author agy` for the reverse route. Proposals, explicit no-edit tasks, unsafe isolation and non-Git reviews stay report-only even though the client has unrestricted capabilities. The plan binds the entry, engine, personal settings, transport identity, request and worktree. A stale plan requires inspection and a new plan. Never fall back silently. Use `relay.mts blocked` and `relay.mts archive` **without** the switch. Neither command needs the profile or a reviewer client.
+For [uncommitted files](local-cli.md#review-uncommitted-files) replace the base with `--worktree "$list"` and supply the handoff. Proposals, worktree reviews, explicit no-edit tasks, unsafe isolation and non-Git reviews stay report-only. A stale plan requires inspection and a new plan. Never fall back silently.
+
+Prepare `attempt.json` and `decision.json` in `$private_dir` using the [archive examples and failure rules](archive.md). For either author copy the actual `reviewer`, `session`, `round`, `target` and any `worktree` from the checked receipt. Map model and effort fields to snake case. Set phase, attempt, delivery, coverage, findings, verdict and disposition from the evidence. Use the original report as `source` only when safe. If the reviewer committed a fix, record it separately and hand it back before approval.
+
+```bash
+# Repeat for every attempt, including failures
+review_relay archive record "$review_id" < "$private_dir/attempt.json"
+# Use the latest fingerprint and the actual archive author in decision.json
+review_relay archive publish "$review_id" < "$private_dir/decision.json"
+review_relay archive verify "$review_id"
+review_relay archive verify-summary "$summary_id"
+```
+
+Check every result. Preserve temporary evidence until both checks confirm the publication. Use `review_relay blocked` and `review_relay archive` without the profile switch. Neither command needs the profile or a reviewer client.

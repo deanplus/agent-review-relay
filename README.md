@@ -47,6 +47,8 @@ The [review workflow](skills/agent-review-relay/references/workflow.md) and all 
 | [Private archive](skills/agent-review-relay/references/archive.md) | Opt in to store records under `~/.agents/reviews`. Local roles use Node built-ins and Git for Git identity. |
 | [External receipts](skills/agent-review-relay/references/dispatch.md) | Separate approved channel. Ledger verification for Dot or Grok additionally requires Python 3 and compatible `agent-dispatch` with `accepted-receipt-v1`. |
 
+For uncommitted documents use a [worktree review](skills/agent-review-relay/references/local-cli.md#review-uncommitted-files). List the drafts and decisive inputs in a private file. The reviewer reports findings and the author makes any edits. The receipt identifies the actual files even when several drafts share one Git commit.
+
 Inspect the full local plan before approving any transfer. Requests, plans, command arguments, reports and archive evidence may contain sensitive content. A reviewer CLI can send context to its provider. Use sanitized samples and an isolated workspace. Never post a full plan, credentials or raw reports publicly.
 
 ## Development

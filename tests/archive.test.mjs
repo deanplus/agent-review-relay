@@ -1168,3 +1168,43 @@ test('外审旧通过不能换号覆盖新反对，迟到的旧传输轮不能�
   publish(record(vote(4, 3, true)).fingerprint);
   assert.equal(run('verify', id).status, 'archived');
 });
+
+test('worktree evidence survives replay and mixed publication without exposing paths in summaries', t => {
+  const {cwd, env, start, run} = fixture(t);
+  const git = (...args) => execFileSync('git',args,{cwd,env,encoding:'utf8'}).trim();
+  git('init','-q');
+  git('commit','-qm','first','--allow-empty');
+  const head = git('rev-parse','HEAD');
+  const digest = value => createHash('sha256').update(value).digest('hex');
+  const draft = text => {
+    const worktree = {files:[{path:'draft.md',sha256:digest(text)},{path:'gone',sha256:null}],indexSha256:digest('[]')};
+    return {target:'wt:' + head + ':' + digest(JSON.stringify(worktree)), worktree};
+  };
+  const a = draft('a'), b = draft('b');
+  const {record,publish,id,sid,main,summary} = start();
+  record({...a,phase:'proposal',proposal_sha256:digest('p')},'invalid_identifier');
+  record({...a,reviewer:'dot'},'invalid_identifier');
+  record({...a,required_reviewers:['gemini','grok']},'external_worktree_review');
+  record({...a,worktree:b.worktree},'worktree_digest_mismatch');
+  record({phase:'proposal',target:head,proposal_sha256:digest('p')});
+  const first = record({...a,verdict:'needs_changes'});
+  assert.equal(record({...a,verdict:'needs_changes'}).fingerprint,first.fingerprint);
+  record({...b,attempt:2},'changed_attempt_target');
+  record({...b,round:2,reviewer:'codex',group_change:{kind:'relay_handoff',previous_target:a.target,
+    new_target:b.target,prior_issues:'fix',dispositions:{gemini:'revised'}}},'invalid_identifier');
+  const last = record({...b,round:2});
+  const required_targets = {proposal:head,impl:b.target};
+  publish(last.fingerprint,{required_targets,final_target:a.target},'stale_final_target');
+  publish(last.fingerprint,{required_targets:{...required_targets,proposal:a.target},final_target:b.target},'unreviewed_target');
+  publish(last.fingerprint,{required_targets,final_target:b.target});
+  assert.equal(run('verify',id).status,'archived');
+  assert.equal(run('verify-summary',sid).status,'archived');
+  assert.match(bytes(main).toString(),/draft\.md/);
+  assert.doesNotMatch(bytes(summary).toString(),/draft\.md|wt:/);
+  const end = record({...b,phase:'final',round:3});
+  publish(end.fingerprint,{required_targets:{...required_targets,final:b.target},final_target:b.target});
+});
+
+test('non-Git projects cannot use worktree targets', t => {
+  fixture(t).start().record({target:'wt:'+'a'.repeat(40)+':'+'b'.repeat(64)},'invalid_choice');
+});

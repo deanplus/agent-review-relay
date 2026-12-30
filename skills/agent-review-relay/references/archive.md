@@ -7,7 +7,7 @@ Local reviews need Node built-ins and Git for Git identity. For Dot or Grok ledg
 ## Lifecycle
 
 1. `init <slug>` once. Use a short neutral lowercase slug with letters, digits, dashes or underscores. Keep both `review_id` and `summary_id`. Resume with the same identifiers.
-2. `record <review_id>` reads one JSON object on stdin for each attempt. Start round and attempt at 1. Use `proposal`, `impl`, `final`, numbered `batch1` / `batch1-final` etc. or `combined-final`. Count implementation and its final together. An attempt in a round preserves its target and proposal digest. Use the full Git commit or `non-git`. For proposals supply `proposal_sha256` or an absolute, safe `proposal_source` up to 128 KiB. Keep the latest returned fingerprint.
+2. `record <review_id>` reads one JSON object on stdin for each attempt. Start round and attempt at 1. Use `proposal`, `impl`, `final`, numbered `batch1` / `batch1-final` etc. or `combined-final`. Count implementation and its final together. An attempt in a round preserves its target and proposal digest. Use the full Git commit, a local worktree version or `non-git`. For proposals supply `proposal_sha256` or an absolute, safe `proposal_source` up to 128 KiB. Keep the latest returned fingerprint.
 3. `publish <review_id>` reads the decision on stdin. Include the latest fingerprint, all required phase targets and the actual last target. Require all necessary independent reviewers to approve the same version with complete evidence. Mark material gaps as limited. Only start a final after approval of the latest implementation round.
 4. `verify <review_id>` checks identity, state, evidence and publication. `verify-summary <summary_id>` checks the summary separately. A legacy result is informational. Pending returns exit 2. Inspect both outputs before deleting temporary evidence.
 
@@ -20,6 +20,12 @@ Example inputs for a completed, independently reviewed non-Git sample. Substitut
 ```json
 {"fingerprint":"REPLACE_WITH_LATEST_FINGERPRINT","task":"Draft review","author":"codex","body":"Describe the target, evidence and limits here.","final_target":"non-git","required_targets":{"impl":"non-git"},"final_verdict":"pass","final_coverage":"complete"}
 ```
+
+## Worktree targets
+
+For a local [worktree review](local-cli.md#review-uncommitted-files) copy `target` and the entire `worktree` object from the checked receipt (or plan on failure) into each attempt. The private record retains sorted paths, byte digests and the index digest. File bodies are excluded. Confirm that retaining these paths is authorized. A changed version needs a new round. Keep proposal targets as Git commits. Use the actual `wt:` value for the corresponding implementation or final in `required_targets` and for `final_target` when last. These targets cannot be used for external proofs or repair handoffs. Verification checks the historical record. Recheck the current files separately.
+
+Identify the approved phase, version, independent checks, comparisons, gaps and outstanding runtime checks in the publication body and handoff. Read the summary's rounds alongside its verdict and coverage. Approval of a proposal alone clears only that proposal.
 
 ## Evidence and recovery
 

@@ -43,6 +43,7 @@ if (mode === 'lost-git') fs.renameSync('.git', 'moved-git');
 if (mode === 'touch' || mode === 'empty-touch') fs.writeFileSync('changed', 'unexpected');
 if (mode === 'mutate-untracked') fs.writeFileSync('pending', 'tampered');
 if (mode === 'mutate-dirty') fs.writeFileSync('tracked.txt', 'tampered');
+if (mode === 'stage-only') execFileSync('git', ['add', '--', 'pending']);
 if (mode === 'mutate-staged') {
   fs.writeFileSync('staged.txt', 'tampered-staged');
   execFileSync('git', ['add', 'staged.txt']);
@@ -184,6 +185,8 @@ test('policy and client permissions are independent, relay is explicit and prese
   run(relay,report.id,{status:1});
   assert.deepEqual(launches(),[]);
   const result=run(relay,plan(relay).id,{scenario:'commit'});
+  assert.equal(result.target,target);
+  assert.equal(result.head,git('rev-parse','HEAD'));
   assert.equal(result.changed,true);
   assert.equal(result.unexpected,false);
   assert.equal(git('rev-parse','HEAD^'),target);
@@ -515,3 +518,113 @@ for (const script of ['review-archive.mts','cross-review.mts']) {
     rmSync(file); reject();
   });
 }
+
+test('worktree binds listed bytes and index only, handles literal paths and first handoff', t => {
+  const { dir, cwd, git, common, plan, run, launches } = fixture(t);
+  const write = (name, data) => writeFileSync(join(cwd, name), data);
+  write('tracked.txt', 'old');
+  write('gone', 'remove');
+  git('add', '--', 'tracked.txt', 'gone');
+  git('commit', '-qm', 'baseline');
+  const head = git('rev-parse', 'HEAD');
+  write('tracked.txt', 'private draft');
+  write('新 *[a].md', 'untracked');
+  rmSync(join(cwd, 'gone'));
+  const list = join(dir, 'paths.json');
+  const names = ['tracked.txt', '新 *[a].md', 'gone'];
+  writeFileSync(list, JSON.stringify(names), {mode:0o600});
+  const opts = [...common, '--target', head, '--worktree', list];
+  plan(opts, {status:1});
+  opts.push('--handoff','Check deletion of gone and updated draft.');
+  const p = plan(opts);
+  assert.equal(p.mode, 'report');
+  assert.equal(p.worktree.files[0].sha256, null);
+  assert.match(p.command.at(-1), /Check deletion/);
+  assert.doesNotMatch(JSON.stringify(p), /private draft/);
+  assert.equal(p.target, 'wt:' + head + ':' + createHash('sha256').update(JSON.stringify(p.worktree)).digest('hex'));
+  writeFileSync(list, JSON.stringify(names.reverse()));
+  write('新 a.md', 'outside scope');
+  git('add', '--', '新 a.md');
+  assert.equal(plan(opts).id, p.id);
+  const r = run(opts, p.id, {scenario:'touch'});
+  assert.equal(r.workspaceChanged, true);
+  assert.equal(r.unexpected, false);
+  assert.equal(r.target, p.target);
+  assert.equal(r.head, head);
+  assert.deepEqual(r.worktree, p.worktree);
+  assert.equal(r.reportedModel, 'sample-model');
+  assert.equal(r.reviewer, 'gemini');
+  assert.equal(r.round, 1);
+  assert.equal(r.reportedEffort, null);
+  assert.doesNotMatch(JSON.stringify(r), /新 a.md/);
+  write('tracked.txt', 'private DRAFT');
+  assert.notEqual(plan(opts).target, p.target);
+  run(opts, p.id, {status:1});
+  write('tracked.txt', 'private draft');
+  git('add', '--', 'tracked.txt');
+  run(opts, p.id, {status:1});
+  assert.equal(launches().length, 1);
+  const q = plan(opts);
+  for (const scenario of ['touch','mutate-staged']) {
+    assert.equal(run(opts, q.id, {scenario}).unexpected, false);
+  }
+  run(opts, q.id, {scenario:'mutate-dirty',status:1});
+  assert.match(plan([...opts, '--final', '--combined']).target, /^wt:/);
+});
+
+test('worktree refuses unsafe lists, links, missing paths and conflicting modes', t => {
+  const {dir, cwd, git, common, plan, run, launches} = fixture(t);
+  const list = join(dir, 'private.json');
+  const file = join(cwd, 'pending');
+  writeFileSync(file, 'draft');
+  symlinkSync(file, join(cwd,'linked'));
+  symlinkSync(dir, join(cwd,'escape'));
+  git('add', '--', 'linked');
+  git('commit', '-qm', 'tracked link');
+  rmSync(join(cwd,'linked'));
+  const opts = [...common,'--target',git('rev-parse','HEAD'),'--handoff','Check any deletions','--worktree',list];
+  for (const paths of [[], {}, [null], ['../private.json'], [file], ['.git/config'], ['.Git/HEAD'],
+    ['missing'], ['linked'], ['escape/private.json'], ['pending','pending'], ['pending/../pending']]) {
+    writeFileSync(list, JSON.stringify(paths), {mode:0o600});
+    plan(opts, {status:1});
+  }
+  writeFileSync(list, '["pending"]');
+  chmodSync(list,0o644);
+  plan(opts,{status:1});
+  chmodSync(list,0o600);
+  const inside = join(cwd,'list.json');
+  cpSync(list, inside);
+  plan([...opts.slice(0,-1),inside],{status:1});
+  for (const extra of [['--base','HEAD'],['--previous','HEAD'],['--preserve-dirty'],['--proposal',file],
+    ['--unsafe-reason','conflict'],['--non-git'],['--permission','unrestricted','--mode','relay']]) {
+    plan([...opts,...extra],{status:1});
+  }
+  const p = plan(opts);
+  writeFileSync(list, '["list.json"]');
+  run(opts,p.id,{status:1});
+  assert.equal(launches().length,0);
+  writeFileSync(list, '["pending"]');
+  run(opts,p.id,{scenario:'mutate-untracked',status:1});
+  run(opts,plan(opts).id,{scenario:'stage-only',status:1});
+  run(opts,plan(opts).id,{scenario:'detach',status:1});
+});
+
+test('both installed routes keep worktree report-only and preserve version metadata', t => {
+  const {dir,cwd,save,personal,target,common} = installed(t);
+  save();
+  const list = join(dir,'list.json');
+  writeFileSync(list, '["new.md"]', {mode:0o600});
+  writeFileSync(join(cwd,'new.md'), 'draft');
+  for (const author of ['codex','agy']) {
+    const args = ['--author',author,...common.slice(2),'--target',target,'--worktree',list,'--handoff','new draft'];
+    const p = personal(['plan',...args]);
+    assert.equal(p.mode,'read-only');
+    assert.match(p.command.join(' '),/工作树只读复审/);
+    const r = personal(['run',...args,'--plan',p.id]);
+    assert.equal(r.reviewer,author === 'agy' ? 'codex' : 'gemini');
+    assert.equal(r.target,p.target);
+    assert.equal(r.requestedModel,p.reviewer.model);
+    assert.equal(r.requestedEffort,p.reviewer.effort);
+    assert.equal(r.unexpected,false);
+  }
+});

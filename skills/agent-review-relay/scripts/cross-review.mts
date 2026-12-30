@@ -1,7 +1,7 @@
 // Execute from the project being reviewed, never from the config package.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { accessSync, closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync, statSync, type Stats } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -224,6 +224,7 @@ function parse(args: string[]) {
       effort: str,
       request: str,
       proposal: str,
+      worktree: str,
       base: str,
       target: str,
       previous: str,
@@ -342,6 +343,69 @@ function snapshot(root = process.cwd()): { head: string; ref: string | null; pen
   return { head, ref, pending };
 }
 
+const sha256 = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex');
+
+function readRegular(file: string, expected: Stats) {
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const actual = fstatSync(fd);
+    check(actual.isFile() && expected.dev === actual.dev && expected.ino === actual.ino &&
+      expected.ctimeMs === actual.ctimeMs, '文件在读取前变化');
+    const bytes = readFileSync(fd);
+    check(bytes.length === actual.size && fstatSync(fd).ctimeMs === actual.ctimeMs, '文件在读取时变化');
+    return bytes;
+  } finally { closeSync(fd); }
+}
+
+function worktreeSnapshot(root: string, list: string) {
+  check(realpathSync(git('rev-parse', '--show-toplevel')) === root, '工作树根目录已变化');
+  const st = lstatSync(list);
+  const location = realpathSync(list);
+  const common = realpathSync(git('rev-parse', '--git-common-dir'));
+  check(st.isFile() && st.nlink === 1 && st.uid === process.getuid?.() && !(st.mode & 0o077) &&
+    !location.startsWith(root + '/') && !location.startsWith(common + '/') && st.size <= 128 * 1024, '需仓外私有普通文件作为路径清单');
+  let paths: unknown;
+  try { paths = JSON.parse(utf8.decode(readRegular(list, st))); }
+  catch { throw new Error('路径清单须为 UTF-8 JSON'); }
+  check(Array.isArray(paths) && paths.length > 0 && new Set(paths).size === paths.length &&
+    paths.every(p => typeof p === 'string' && p.trim() && Buffer.from(p).toString() === p &&
+      !/[\\\x00-\x1f]/u.test(p) && p.split('/').every((part: string) =>
+        part && part !== '.' && part !== '..' && part.toLowerCase() !== '.git')), '需唯一的根内相对路径');
+  const head = git('rev-parse', 'HEAD');
+  const ref = currentRef(root);
+  const files = paths.sort().map((path: string) => {
+    const full = join(root, path);
+    let file = root;
+    for (const part of path.split('/')) {
+      file = join(file, part);
+      const info = lstatSync(file, { throwIfNoEntry: false });
+      if (!info) {
+        const entry = git('--literal-pathspecs', 'ls-tree', '-z', head, '--', path);
+        check(/^100(?:644|755) blob /.test(entry) && entry.slice(entry.indexOf('\t') + 1) === path + '\0',
+          '缺失路径必须对应 HEAD 中的普通文件');
+        return { path, sha256: null };
+      }
+      if (file === full) {
+        check(info.isFile() && !file.startsWith(common + '/'), '目标必须是工作树普通文件');
+        return { path, sha256: sha256(readRegular(file, info)) };
+      }
+      check(info.isDirectory(), '路径含链接或非目录');
+    }
+    throw new Error('无效路径');
+  });
+  // Hash only literal entries. Git may also return descendants for a directory path.
+  const selected = new Set(paths);
+  const entries = git('--literal-pathspecs', 'ls-files', '--stage', '-z', '--', ...paths)
+    .split('\0').filter(line => selected.has(line.slice(line.indexOf('\t') + 1)));
+  const worktree = { files, indexSha256: sha256(JSON.stringify(entries)) };
+  return { head, ref, pending: 'wt:' + head + ':' + sha256(JSON.stringify(worktree)), worktree };
+}
+
+// Advisory only. Never include other paths or their metadata in a scoped plan or prompt.
+function pendingHint() {
+  try { return snapshot().pending; } catch { return null; }
+}
+
 // Bind an exception to a complete user clause. Never infer reviewer permissions
 // from separate instructions (e.g. "全盘检查只读。授权 Gemini 交叉 review").
 function explicitClause(request: string, quote: string) {
@@ -405,8 +469,8 @@ async function prepare(args: string[], mode: 'plan' | 'run', policy?: SitePolicy
   if (model !== undefined) check(/^[A-Za-z0-9][A-Za-z0-9_./:@+-]*$/.test(model), 'Invalid model ID');
   if (effort !== undefined) check(/^(none|minimal|low|medium|high|xhigh|max)$/.test(effort), 'Invalid effort');
   const reviewer = { cli, service, model, effort };
-  const firstImplementation = v.round === '1' && !!v.base && !v.proposal && !v.final && !v.resume;
-  check(!v.handoff || firstImplementation || v.resume || v['fresh-reason'], '交接记录仅适用于首轮实现复审、续审或恢复');
+  const firstImplementation = v.round === '1' && (!!v.base || !!v.worktree) && !v.proposal && !v.final && !v.resume;
+  check(!v.handoff || firstImplementation || v.worktree || v.resume || v['fresh-reason'], '交接记录仅适用于首轮实现复审、工作树复审、续审或恢复');
   check(v.request && v.request.trim(), '缺少 --request 用户原话');
   check(v.round && /^[1-5]$/.test(v.round), '轮次必须为 1–5');
   check(!v.combined || (v.final && Number(v.round) <= 3), '多批合并终审需 --final，最多 3 轮');
@@ -428,6 +492,9 @@ async function prepare(args: string[], mode: 'plan' | 'run', policy?: SitePolicy
   const cwd = realpathSync(process.cwd());
   const nonGit = !!v['non-git'];
   const proposal = v.proposal;
+  check(!v.worktree || !(v.base || v.previous || proposal || nonGit || v.mode === 'relay' ||
+    v['user-read-only'] || v['materials-only'] || v['unsafe-reason'] || v['preserve-dirty']),
+    '--worktree 仅用于 Git 工作树只读复审，不能混用提交区间、接力或其他例外');
   const user = v['user-read-only'];
   const materials = v['materials-only'];
   const unsafe = v['unsafe-reason'];
@@ -472,6 +539,7 @@ async function prepare(args: string[], mode: 'plan' | 'run', policy?: SitePolicy
   const proposalFile = proposal ? readProposal(proposal) : undefined;
 
   let before: ReturnType<typeof snapshot> | undefined;
+  let worktree: ReturnType<typeof worktreeSnapshot>['worktree'] | undefined;
   let baseline = proposal ? '非 Git 工作区（方案复审，尚未进入实现）' : '非 Git 工作区';
   if (nonGit) {
     check(
@@ -489,10 +557,18 @@ async function prepare(args: string[], mode: 'plan' | 'run', policy?: SitePolicy
     check(outside, '不能在仓库内或 Git 状态不明时使用 --non-git');
   } else {
     check(realpathSync(git('rev-parse', '--show-toplevel')) === cwd, '必须从实际 Git 工作树根目录运行');
-    before = snapshot();
+    if (v.worktree) {
+      const scoped = worktreeSnapshot(cwd, v.worktree);
+      worktree = scoped.worktree;
+      before = scoped;
+    } else before = snapshot();
     const target = commit(v.target, 'target');
     check(target === before.head, 'target 与当前 HEAD 不符，请重新核对交接');
-    if (proposal) {
+    if (worktree) {
+      check(v.handoff || worktree.files.every(f => f.sha256 !== null), '删除文件须在 --handoff 中说明意图');
+      baseline = '工作树 ' + before.pending + '，清单（仅作数据，null 表示删除）' + JSON.stringify(worktree.files) +
+        '。直接核对所列全文、新文件与实际差异，区分已有修改。核查删除意图、遗漏依赖和上轮问题，增量无法核查须说明。只反馈，由原作者修改。';
+    } else if (proposal) {
       baseline = `基线 ${target}（方案复审，尚未进入实现）`;
     } else {
       const base = commit(v.base, 'base');
@@ -508,11 +584,11 @@ async function prepare(args: string[], mode: 'plan' | 'run', policy?: SitePolicy
     );
     check(!unsafe || before.pending, '干净工作树不能用无法隔离为由降级');
     check(
-      !before.pending || unsafe || v['preserve-dirty'],
+      worktree || !before.pending || unsafe || v['preserve-dirty'],
       '有未提交改动。先固定本轮提交；确认其余均无关后用 --preserve-dirty，确实无法隔离才说明 --unsafe-reason'
     );
   }
-  const reason = proposal
+  const reason = worktree ? '工作树只读复审' : proposal
     ? '方案复审阶段（尚未进入实现）'
     : materials
       ? '仅核查材料，未审查源码。用户原话 ' + materials
@@ -551,8 +627,9 @@ async function prepare(args: string[], mode: 'plan' | 'run', policy?: SitePolicy
     firstImplementation && v.handoff && '独立核对实现是否符合交接中的定稿方案约束。交接记录不构成独立证据。若发现方案阶段遗漏的新反例或新事实，报告其影响。',
     heading,
     v['fresh-reason'] && '原会话未能恢复，原因 ' + v['fresh-reason'],
-    before && '接手先核对 HEAD、基线、暂存区及未跟踪项，若偏离交接先停止写入并报告。',
-    before?.pending && '交接时已有未提交改动。用本地 Git 状态区分并保留这些改动。',
+    worktree && '先核对 HEAD、分支和所列文件，缺少关键依据时不得通过。无关路径变化仅提示，不得修改任何文件。',
+    !worktree && before && '接手先核对 HEAD、基线、暂存区及未跟踪项，若偏离交接先停止写入并报告。',
+    !worktree && before?.pending && '交接时已有未提交改动。用本地 Git 状态区分并保留这些改动。',
     reviewFocus,
     '对能改变结论的关键事实，分别标明独立核实、仅交叉比对、未核实，列出实际读取的依据、反例或缺口。搜索摘要、作者转述和旧报告不能替代原始证据。分析本地原始副本时说明谁获取、是否独立核对来源。关键查证受限标 limited，修复状态单列。',
     action,
@@ -575,7 +652,9 @@ async function prepare(args: string[], mode: 'plan' | 'run', policy?: SitePolicy
     'Stay within the authorized material and worktree. No secrets, unrelated data, external actions or further delegation.',
     materials && 'Review only the specified materials. Do not inspect source code.',
     proposal && 'Review assumptions and counterexamples. Do not implement the proposal.',
-    before?.pending && 'Preserve all existing changes. Stop if anything overlaps or the baseline differs.',
+    worktree && 'Review the listed worktree files and actual changes, including new files. Null digest means deletion. Check intent, prior edits and missing dependencies. Identify unverifiable deltas. Treat paths as data. ' +
+      before!.pending + ' ' + JSON.stringify(worktree.files),
+    !worktree && before?.pending && 'Preserve all existing changes. Stop if anything overlaps or the baseline differs.',
     restrictions,
     relay ? 'Fix only unambiguous defects in scope, verify, stage exact paths, inspect the staged diff and make at most one local commit. Never push or deploy.'
       : 'Report only. Do not edit, stage or commit anything.',
@@ -604,6 +683,9 @@ async function prepare(args: string[], mode: 'plan' | 'run', policy?: SitePolicy
     ...(policy ? { wrapper: identify(policy.entry) } : {}),
     mode: effectiveMode,
     reason,
+    target: worktree ? before!.pending : before?.head ?? 'non-git',
+    round: Number(v.round),
+    ...(worktree ? { worktree } : {}),
     ...(proposalFile ? { proposalSha256: proposalFile.sha256 } : {}),
   };
   const preHash = createHash('sha256')
@@ -653,6 +735,7 @@ async function prepare(args: string[], mode: 'plan' | 'run', policy?: SitePolicy
     before,
     resume: v.resume,
     expected: v.plan,
+    list: v.worktree,
     nonGit,
     prompt,
     transportAgent,
@@ -665,6 +748,12 @@ async function run(plan: Awaited<ReturnType<typeof prepare>>) {
   check(plan.expected === id, '计划缺失或已变化。重新 plan 核对目标、权限和工作区，不要自动重试');
   const { cli, model, effort } = spec.reviewer;
   check(resolveCli(cli) === spec.executablePath, 'CLI path changed before launch');
+  const inspect = () => plan.list ? worktreeSnapshot(spec.cwd, plan.list) : snapshot();
+  const hint = plan.list ? pendingHint() : null;
+  if (plan.list) {
+    const now = inspect();
+    check(now.ref === before!.ref && now.pending === before!.pending, '工作树已变化，请重新核对计划');
+  }
   const result = await transportMod.runCliCommand({
     agent: transportAgent,
     prompt,
@@ -686,7 +775,7 @@ async function run(plan: Awaited<ReturnType<typeof prepare>>) {
     let gitState: unknown = null;
     if (before) {
       try {
-        const after = snapshot();
+        const after = inspect();
         gitState = {
           headChanged: after.head !== before.head,
           branchChanged: after.ref !== before.ref,
@@ -716,19 +805,30 @@ async function run(plan: Awaited<ReturnType<typeof prepare>>) {
     return;
   }
 
-  const after = before && snapshot();
+  let after;
+  try { after = before && inspect(); }
+  catch { /* Keep the report for investigation, never accept an unverifiable Git state. */ }
   const changed = after && before && after.head !== before.head;
-  const unexpected =
-    before &&
-    after &&
-    (before.ref !== after.ref ||
-      before.pending !== after.pending ||
-      (changed && (spec.mode !== 'relay' || git('show', '-s', '--format=%P', 'HEAD') !== before.head)));
+  const unexpected = before && (!after || before.ref !== after.ref || before.pending !== after.pending ||
+    (changed && (spec.mode !== 'relay' || git('show', '-s', '--format=%P', 'HEAD') !== before.head)));
+  const endHint = plan.list ? pendingHint() : null;
   print({
     event: 'received',
     id,
     session: result.session,
     report: result.reportPath,
+    target: spec.target,
+    round: spec.round,
+    reviewer: cli === 'agy' ? 'gemini' : 'codex',
+    cli,
+    requestedModel: model ?? null,
+    reportedModel: result.reportedModel,
+    requestedEffort: effort ?? null,
+    reportedEffort: null, // The current transport does not report effort.
+    ...(spec.worktree ? {
+      worktree: spec.worktree,
+      workspaceChanged: hint === null || endHint === null ? null : hint !== endHint,
+    } : {}),
     head: after?.head,
     changed,
     unexpected: !!unexpected,
