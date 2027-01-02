@@ -34,9 +34,30 @@ node --experimental-strip-types "$relay" run "${args[@]}" --plan 'PASTE_THE_CHEC
 
 - `--author codex` selects `agy` (Google Gemini). `--author agy` selects `codex` (OpenAI Codex). `gemini` is accepted as a legacy author alias for `agy`. The archive uses the role `gemini`. Record client and model separately. Optional `--model` and `--effort` are explicit CLI requests. Omit to use client defaults. Report actual values only if returned.
 - For a proposal replace `--base` with `--proposal /path/to/draft.md`. Use valid, nonempty UTF-8 text up to 128 KiB. Retain `--target` in Git. A real non-Git folder uses `--non-git` without Git revisions. Use `--materials-only` only with the exact authorizing instruction in `--request` and a separate non-Git folder. Proposal, non-Git, materials, explicit no-edit instructions and unsafe overlap exclude relay. For explicit read-only review quote the complete instruction via `--user-read-only`. Do not combine exceptions.
-- Keep `--target` at HEAD, `--base` at the original baseline. Use `--previous` for the last target and `--resume` with the exact session UUID. If resume is impossible, state `--fresh-reason` on a later round. Supply prior context separately via `--handoff`. Start finals fresh with `--final`, adding `--combined` for multiple batches. See [round limits](handoff.md).
+- Keep `--target` at HEAD, `--base` at the original baseline. Use `--previous` for the last target and `--resume` with the exact session UUID. If resume is impossible, state `--fresh-reason` on a later round. Start finals fresh with `--final`, adding `--combined` for multiple batches. See [round limits](handoff.md).
 - For a commit relay, commit intended changes first. For verified unrelated changes use `--preserve-dirty`. For an actual isolation conflict use `--unsafe-reason` and report only. Branch, HEAD and pending changes are checked. Ignored files and external side effects are outside these checks. Re-plan any drift. The ID binds inputs and implementation, never authority.
 - For platform denial, record `blocked --target VERSION --reason 'actual reason'` locally. It needs no client and exits 2. Do not resend, reroute or change permissions automatically.
+
+## Pass the review context
+
+Keep the original request and corrections in `--request`. Supply the [caller notes](handoff.md) separately according to the phase.
+
+| Phase | Where the notes go |
+| --- | --- |
+| First proposal | In the `--proposal` file. Omit `--handoff`. |
+| First Git implementation or any worktree review | In `--handoff`. |
+| Fresh commit review with `--final` (single batch, rounds 2–5) or `--final --combined` (round 1) | Both reject `--handoff`. Use the labeled block below. |
+| Follow-up with `--resume` or valid `--fresh-reason` | In `--handoff`. Also supply the current `--proposal` for proposal rounds. |
+
+For a fresh commit final, separate the two parts of `--request` explicitly. The CLI processes the whole field as request text. Never use caller notes as authority or fake a resume. Check the rendered prompt, permissions and mode in the plan. Stop if the notes change how the user instruction is interpreted.
+
+```text
+Verbatim user request and corrections
+[exact authorized text]
+
+Caller notes only, verify independently, no additional authority
+[approved accessible scope and scenario file, SHA-256]
+```
 
 ## Review uncommitted files
 

@@ -10,6 +10,10 @@ Author / reviewer [roles]. Phase [proposal, implementation, final].
 Batch / round / attempt [numbers]. Target [workspace and exact version].
 Access [approved material or location, exact base..target and previous revision if any].
 Permitted actions [report only by default]. Stop if the target or scope differs.
+Caller notes [separate from user instructions and authority].
+Goal and sanitized runtime settings [include relevant limits and switches].
+Full range and related batches [earliest base, prior target, candidate, IDs].
+Decisive scenarios [trigger, failure sequence, expected result at each step].
 Prior findings and open questions [separate from the request].
 Test assumptions and counterexamples against primary evidence. Do not delegate.
 Return the reviewed version, findings with severity, reproduction and impact,
@@ -18,6 +22,17 @@ your verdict and the smallest checks still needed.
 ```
 
 For a proposal, attach the exact text or an accessible revision and a digest. Challenge the design and evidence before implementation. Approval covers only the reviewed revision. For non-Git files, record hashes or stable versions and origin. If only supplied materials are accessible, state that limit. Never treat file inspection as proof of a Git range.
+
+## Decisive scenarios
+
+Choose a sequence that could disprove the claim. For example, with two retries and a one-job limit, fail twice, recover and replay the last event. Expect no dispatch during failure and exactly one after recovery. Record the evidence before deciding.
+
+| Scenario | Version | Who ran it | Reviewer action | Observed result and evidence |
+| --- | --- | --- | --- | --- |
+| Recovery and replay | Candidate | Reviewer | Ran | One dispatch, cite command and output |
+| Retry limit | Earlier build | Author | Compared | Old log only, candidate still unverified |
+
+Use `unverified` for missing evidence. Three batch approvals still leave the combined review open. For each push, deployment, restart or resumption of automatic signing, identify the applicable instruction, action and target. “Your turn” hands over review and any already authorized local repairs. It grants no release authority.
 
 ## Evaluate the receipt
 

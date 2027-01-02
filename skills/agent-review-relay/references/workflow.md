@@ -9,6 +9,8 @@ Use this procedure for an authorized cross-review. First identify the user reque
 - Choose retention before the first attempt. Follow the user's instruction, then the project's current policy and namespace, then any explicit user-level default. With no selection do not retain reports. If an external private archive is selected, [initialize it](archive.md) now. Existing files alone do not establish a policy.
 - Check which related revisions have already been independently reviewed. Include outstanding prerequisites in scope or state their hashes and missing coverage prominently. Reviewing an output cannot clear an unreviewed change to its producer.
 
+For high-risk changes, related batches or major repairs across modules, the caller tracks one delivery from the first handoff. Record the baseline before the earliest related change, each batch and its review ID if retained, the previous revision and the current candidate as they become known. Keep the same baseline when splitting work. Identify which [scenarios](handoff.md#decisive-scenarios) must be independently checked on the combined result.
+
 ## 1. Establish the proposal
 
 For an unsettled direction, architecture, interface or data contract, cross-module change, complex incident or high-risk state machine, prepare a concrete proposal first. A precise existing solution, accepted specification, simple undisputed fix or explicit waiver can proceed to step 3. A request to review a proposal alone ends at step 2.
@@ -50,7 +52,9 @@ Classify each decisive claim as independently verified, comparison only or unver
 
 ## Final decision
 
-For related batches, major repairs across modules or high-risk state transitions, review the complete range from before the earliest related change in a fresh independent session. Include combined failure scenarios. A clean independent review already covering that exact range and unchanged evidence can be reused. A single-batch final continues the implementation count after approval. A combined final starts at 1 and has a separate three-round limit. Every new fix still needs independent acceptance of its delta and the whole result.
+For each delivery tracked above, require a fresh independent review of the earliest baseline through the final candidate. The reviewer must exercise the decisive combined scenarios. Until then report which batches passed and which full review is missing. Reuse a clean independent review only for the same full range, candidate, constraints, runtime inputs and unchanged decisive evidence. After a change, retain unaffected checks, verify the delta and repeat affected combinations in the full review. A single-batch final continues the implementation count after approval. A combined final starts at 1 and has a separate three-round limit. Every new fix still needs independent acceptance of its delta and the whole result.
+
+Wait for actual results before writing a verdict. If a decisive check is pending, only compared or unverified, mark coverage for that scope `limited` and withhold approval. A planned operational step leaves readiness unverified even if the code alone passed.
 
 Record acceptance in the disposition. An unchanged approval needs no extra notification unless the channel requires one. Send revised work, changed constraints or decisive new evidence back for verification. When the reviewer made a repair and the other party accepted the delta and whole result, stop unless further edits, disputes or required finals remain.
 

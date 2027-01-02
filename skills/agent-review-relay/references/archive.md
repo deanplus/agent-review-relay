@@ -27,6 +27,12 @@ For a local [worktree review](local-cli.md#review-uncommitted-files) copy `targe
 
 Identify the approved phase, version, independent checks, comparisons, gaps and outstanding runtime checks in the publication body and handoff. Read the summary's rounds alongside its verdict and coverage. Approval of a proposal alone clears only that proposal.
 
+## Related batches
+
+Prefer one review ID for related batches. If they already have separate IDs, preserve them, verify each publication and check the actual batch targets and gaps. Record the fresh `combined-final` in a new review ID from round 1. Cite the earlier IDs, ranges, earliest baseline, candidate and scenario evidence in the decision body. In either layout include exactly the phases actually recorded under that ID and their latest targets in `required_targets`. For a combined-only record this is just `combined-final` at the candidate.
+
+A received report confirms delivery. Verification checks the selected record and its declared phases. The caller still checks for missing reviews across IDs and whether the decisive scenarios actually ran on the candidate.
+
 ## Evidence and recovery
 
 - JSON input is limited to 1 MiB. Delivered reports use absolute paths, up to 2 MiB, with nonnegative P0–P3 counts. Use `verbatim` only for safe originals. For `redacted` provide only the sanitized file and a note. For `withheld` omit the file and explain the effect. Label chat copies `chat_copy_unverified`. An unverified chat copy must have a null verdict, even for a local role. It cannot clear an unexpected Git state. Record `session`, `requested_model`, `reported_model`, `requested_effort` and `reported_effort` where known.
