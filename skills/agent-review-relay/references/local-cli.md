@@ -59,7 +59,7 @@ Caller notes only, verify independently, no additional authority
 [approved accessible scope and scenario file, SHA-256]
 ```
 
-For an explicit read-only commit review, always pass the user's exact clause separately, for example `--user-read-only "Please do a read-only review"` when that sentence appears in the request. Adding the labels above can prevent detection of a standalone read-only instruction. Verify `mode: read-only` before running. This task mode leaves client permissions unchanged.
+For an explicit read-only commit review, always pass the user's exact clause separately, for example `--user-read-only "Please do a read-only review"` when that sentence appears in the request. Adding the labels above can prevent detection of a standalone read-only instruction. Verify `mode: report` (public CLI) or `mode: read-only` (`--profile`) before running. This task mode leaves client permissions unchanged.
 
 ## Review uncommitted files
 
