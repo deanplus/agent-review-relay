@@ -59,6 +59,8 @@ Caller notes only, verify independently, no additional authority
 [approved accessible scope and scenario file, SHA-256]
 ```
 
+For an explicit read-only commit review, always pass the user's exact clause separately, for example `--user-read-only "Please do a read-only review"` when that sentence appears in the request. Adding the labels above can prevent detection of a standalone read-only instruction. Verify `mode: read-only` before running. This task mode leaves client permissions unchanged.
+
 ## Review uncommitted files
 
 From the Git root, prepare a private UTF-8 JSON array outside the repository (current owner, mode 0600, single link, at most 128 KiB). Include the drafts and every input that could change the result. For example, in Bash with the installed CLI and a supported client:
