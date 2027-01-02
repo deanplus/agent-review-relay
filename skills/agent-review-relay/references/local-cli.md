@@ -38,6 +38,8 @@ node --experimental-strip-types "$relay" run "${args[@]}" --plan 'PASTE_THE_CHEC
 - For a commit relay, commit intended changes first. For verified unrelated changes use `--preserve-dirty`. For an actual isolation conflict use `--unsafe-reason` and report only. Branch, HEAD and pending changes are checked. Ignored files and external side effects are outside these checks. Re-plan any drift. The ID binds inputs and implementation, never authority.
 - For platform denial, record `blocked --target VERSION --reason 'actual reason'` locally. It needs no client and exits 2. Do not resend, reroute or change permissions automatically.
 
+For [strict deliveries](archive.md#strict-git-deliveries), use `--delivery` on the full range. This requires a fresh report-only session even on subsequent rounds. Omit `--resume` and `--fresh-reason`. For later fresh rounds, put the caller notes in the labeled request block below.
+
 ## Pass the review context
 
 Keep the original request and corrections in `--request`. Supply the [caller notes](handoff.md) separately according to the phase.

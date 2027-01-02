@@ -21,6 +21,62 @@ Example inputs for a completed, independently reviewed non-Git sample. Substitut
 {"fingerprint":"REPLACE_WITH_LATEST_FINGERPRINT","task":"Draft review","author":"codex","body":"Describe the target, evidence and limits here.","final_target":"non-git","required_targets":{"impl":"non-git"},"final_verdict":"pass","final_coverage":"complete"}
 ```
 
+## Strict Git deliveries
+
+For high-risk or related batches using the private local Git archive and authorized unrestricted execution, start **one** strict delivery before the first handoff. Use its review ID across batches. Ordinary archives, interactive checks and worktree snapshots cannot clear this gate. If earlier batches were separate, retain those records and use a strict combined final from the original base. Never expand permissions or retention to run this check.
+
+### Pin the scope
+
+From the clean Git root, choose the full commit before the earliest related change. Set 1–64 unique scenario IDs (lowercase letters, digits, dash or underscore, starting with a letter or digit, up to 64 characters). Describe the actual triggers and expected observations in the handoff. For an automated check, pin the approved test command as a JSON array of arguments. The example assumes the project has a test script. Use only trusted commands with no secrets. A suite can cover multiple scenarios.
+
+```bash
+relay="$HOME/.agents/skills/agent-review-relay/scripts/relay.mts"
+base=$(git rev-parse HEAD)  # before implementing
+check='["pnpm","test"]'
+printf '{"base":"%s","scenarios":["retry","replay"],"check_argv":%s}\n' "$base" "$check" |
+  node --experimental-strip-types "$relay" archive init-strict retry-change
+```
+
+Save both IDs. Record proposals and any intermediate reviews as usual. For non-automated checks omit both `check_argv` and `--check-argv`. All scenarios still need independent execution. Changes to the frozen specification require a new delivery, preserving prior records and the earliest base.
+
+### Review the full candidate
+
+Commit the candidate. Use the [local CLI](local-cli.md) with a fresh reviewer and the actual candidate author. Only when already authorized for unrestricted access, use the following Bash example for a single batch.
+
+```bash
+id=REPLACE_REVIEW_ID
+sha=$(git rev-parse HEAD)
+args=(--author codex --request 'Review retry and replay handling.' --round 1
+      --handoff 'Fail two attempts, then recover. Replay the last event. Expect one dispatch overall.'
+      --base "$base" --target "$sha" --delivery "$id" --check-argv "$check"
+      --permission unrestricted)
+node --experimental-strip-types "$relay" plan "${args[@]}"
+# Check the plan, test command, permissions and data scope before running.
+node --experimental-strip-types "$relay" run "${args[@]}" --plan CHECKED_ID
+```
+
+For the [personal profile](profile.md), remove `--permission unrestricted` and put `--profile` before `plan` and `run`. Strict reviews are report-only even under that profile. No repairs, dirty trees, restricted clients or resumed sessions. The candidate author fixes issues. Repeat with a new session, updated target, previous commit and next round in the same phase. The original round limits apply. One full implementation review can suffice. Use `--final` after ordinary implementation approval. Numbered batches need `--final --combined` (phase `combined-final`, starting at round 1). Follow the [phase-specific handoff rules](local-cli.md#pass-the-review-context).
+
+The reviewer returns exactly one unindented line like this in the original report.
+
+```text
+RELAY_RESULT {"verdict":"pass","scenarios":[{"id":"retry","action":"ran","passed":true,"command":"pnpm test","observed":"No dispatch during either failure"},{"id":"replay","action":"ran","passed":true,"command":"pnpm test","observed":"One dispatch after recovery and replay"}]}
+```
+
+Missing, repeated, failed, compared or unverified cases cannot clear the gate. Only after receiving an eligible report does the CLI execute the explicitly repeated test command directly, without a shell, from the worktree root (five minutes, 8 MiB output limit). It retains the command, status and output digests, excluding raw test output. A missing receipt or nonzero exit leaves the delivery unapproved. Preserve the received report and record the actual gap or finding. Inspect the workspace before continuing. A zero exit cannot prove test quality or the truth of a reviewer's observations.
+
+### Record and gate
+
+Copy the successful event's `receipt_sha256`, session, reviewer, round, version and original report path into the corresponding `record` input (`source` for the path, `preservation: "verbatim"`). Check for sensitive content before retaining anything. Only a matching original can qualify. Receipts under the private task's `receipts/` bind the previous attempts, scope and report digest. Record each attempt in order. A concurrent change can make a receipt stale. Use one local final reviewer and name the opposite candidate author in `publish` (`codex` or `gemini`). For earlier mixed repairs, preserve the history separately and have the last repair author request a strict combined final. Do not publish an overall pass on intermediate records alone. Verify the publication and summary as usual.
+
+Immediately before each separately authorized release, check the actual immutable commit and pass that same commit to the release step only on exit zero.
+
+```bash
+node --experimental-strip-types "$relay" gate --delivery "$id" --target "$sha"
+```
+
+This local command uses no profile, external reviewer or test command. `HEAD` resolves the current commit. An explicit full commit can differ from HEAD. Never substitute a moving branch, worktree or different artifact for the approved commit. Historical verification and a summary alone cannot clear the gate. The caller controls which deliveries require it and must enforce it at each release entry point. This does not intercept direct Git or deployment commands, authenticate a malicious local user or authorize release.
+
 ## Worktree targets
 
 For a local [worktree review](local-cli.md#review-uncommitted-files) copy `target` and the entire `worktree` object from the checked receipt (or plan on failure) into each attempt. The private record retains sorted paths, byte digests and the index digest. File bodies are excluded. Confirm that retaining these paths is authorized. A changed version needs a new round. Keep proposal targets as Git commits. Use the actual `wt:` value for the corresponding implementation or final in `required_targets` and for `final_target` when last. These targets cannot be used for external proofs or repair handoffs. Verification checks the historical record. Recheck the current files separately.
@@ -31,7 +87,7 @@ Identify the approved phase, version, independent checks, comparisons, gaps and 
 
 Prefer one review ID for related batches. If they already have separate IDs, preserve them, verify each publication and check the actual batch targets and gaps. Record the fresh `combined-final` in a new review ID from round 1. Cite the earlier IDs, ranges, earliest baseline, candidate and scenario evidence in the decision body. In either layout include exactly the phases actually recorded under that ID and their latest targets in `required_targets`. For a combined-only record this is just `combined-final` at the candidate.
 
-A received report confirms delivery. Verification checks the selected record and its declared phases. The caller still checks for missing reviews across IDs and whether the decisive scenarios actually ran on the candidate.
+For ordinary archives, a received report confirms delivery. Verification checks the selected record and its declared phases. The caller still checks for missing reviews across IDs and whether the decisive scenarios actually ran on the candidate.
 
 ## Evidence and recovery
 

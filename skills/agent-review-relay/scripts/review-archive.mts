@@ -5,6 +5,7 @@ import {
   accessSync, closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, openSync,
   readFileSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { isDeepStrictEqual as equal } from 'node:util';
@@ -224,7 +225,127 @@ function project(create: boolean) {
 
 type Project = ReturnType<typeof project>;
 
-function initialize(p: Project, name: string) {
+function deliverySpec(input: unknown) {
+  const v = object(input, 'base scenarios check_argv');
+  const base = target(v.base, true);
+  check(Array.isArray(v.scenarios) && v.scenarios.length > 0 && v.scenarios.length <= 64, 'invalid_scenarios');
+  const scenarios = v.scenarios.map(id => token(id, /^[a-z0-9][a-z0-9_-]{0,63}$/));
+  check(new Set(scenarios).size === scenarios.length, 'duplicate_scenario');
+  const argv = v.check_argv;
+  check(argv === undefined || (Array.isArray(argv) && argv.length > 0 && argv.length <= 128), 'invalid_check');
+  return { base, scenarios, ...(argv && { check_argv: argv.map(arg => text(arg)) }) };
+}
+
+function actualCommit(ref: unknown) {
+  const name = ref === 'HEAD' ? ref : target(ref, true);
+  const oid = git('rev-parse', '--verify', name + '^{commit}');
+  check(name === 'HEAD' || oid === name, 'expected_full_commit');
+  return oid;
+}
+
+function approvedReport(report: Buffer, ids: string[]) {
+  const lines = utf8(report, 2 * MiB).split(/\r?\n/).filter(line => /^\s*RELAY_RESULT\b/.test(line));
+  check(lines.length === 1 && lines[0].startsWith('RELAY_RESULT {'), 'missing_or_ambiguous_result');
+  const result = object(JSON.parse(lines[0].slice('RELAY_RESULT '.length)), 'verdict scenarios');
+  check(result.verdict === 'pass' && Array.isArray(result.scenarios), 'delivery_not_approved');
+  const pending = new Set(ids);
+  for (const item of result.scenarios) {
+    const c = object(item, 'id action passed command observed');
+    check(pending.delete(text(c.id)) && c.action === 'ran' && c.passed === true, 'scenario_not_verified');
+    text(c.command);
+    text(c.observed);
+  }
+  check(!pending.size, 'missing_scenario');
+}
+
+type Binding = Pick<Attempt, 'phase' | 'round' | 'reviewer' | 'target'>;
+
+function scope(s: State, row: Binding, prior: Attempt[]) {
+  check(s.strict && ['impl', 'final', 'combined-final'].includes(row.phase), 'strict_delivery_required');
+  check(!prior.some(a => a.phase.startsWith('batch')) || row.phase === 'combined-final', 'combined_final_required');
+  check(row.reviewer === 'codex' || row.reviewer === 'gemini', 'local_reviewer_required');
+  const author = row.reviewer === 'codex' ? 'gemini' : 'codex';
+  return { id: s.review_id, ...s.strict, author, reviewer: row.reviewer, phase: row.phase, round: row.round,
+    target: row.target, prior: digest(json(prior)) };
+}
+
+// Keep the journal lock out of the reviewer process. Bind the receipt to the
+// exact prefix instead. A concurrent record makes this run ineligible for reuse.
+export function openDelivery(id: string, base: string, row: Binding, checkArgv?: string) {
+  const p = project(false);
+  const dir = directory(join(directory(join(p.dir, 'evidence')), token(id, reviewId)));
+  unlocked(join(dir, '.write.lock'));
+  const s = loadState(parseFile(join(dir, 'state.json')), p, id);
+  const binding = scope(s, row, s.attempts);
+  // Reject invalid phase transitions before launching a reviewer.
+  const previous = s.attempts.filter(a => a.phase === row.phase && a.round === row.round).at(-1);
+  next(s.attempts, { ...row, attempt: (previous?.attempt ?? 0) + 1, required_reviewers: [row.reviewer],
+    delivery_status: 'delivered', verdict: null, proposal_sha256: null, coverage: 'limited' }, { enforceNewExternalEvidence: true, isGit: p.git });
+  check(p.git && base === binding.base && actualCommit('HEAD') === binding.target, 'delivery_scope_mismatch');
+  let argv: string[] | undefined;
+  try { argv = checkArgv === undefined ? undefined : JSON.parse(checkArgv); }
+  catch { throw new ArchiveError('invalid_check'); }
+  check(equal(argv, binding.check_argv), 'delivery_command_mismatch');
+  for (const prior of new Set(s.attempts.map(a => a.target))) {
+    check(actualCommit(prior) === prior, 'invalid_prior_commit');
+    git('merge-base', '--is-ancestor', prior, row.target);
+  }
+  return {
+    binding,
+    capture(session: string, path: string, unchanged: () => boolean) {
+      const report = read(path, 2 * MiB, true);
+      approvedReport(report, binding.scenarios);
+      check(session && !s.attempts.some(a => a.session === session), 'fresh_session_required');
+      let machine;
+      if (argv) {
+        // Only run the explicit, plan-bound argv. Never execute archived input.
+        check(unchanged(), 'workspace_changed');
+        const proc = spawnSync(argv[0], argv.slice(1), { shell: false, timeout: 300000, killSignal: 'SIGKILL',
+          maxBuffer: 8 * MiB, stdio: ['ignore', 'pipe', 'pipe'] });
+        check(unchanged(), 'workspace_changed');
+        check(!proc.error && proc.status === 0, 'delivery_check_failed');
+        machine = { exit: proc.status, stdout: digest(proc.stdout), stderr: digest(proc.stderr) };
+      }
+      check(unchanged(), 'workspace_changed');
+      const bytes = json({ binding, session, report: digest(report), machine });
+      const hash = digest(bytes);
+      put(join(directory(join(dir, 'receipts'), true), hash + '.json'), bytes);
+      return { receipt_sha256: hash, machine };
+    },
+  };
+}
+
+function verifyReceipt(dir: string, s: State, a: Attempt, index: number, report: Buffer) {
+  const hash = a.receipt_sha256!;
+  const bytes = read(join(directory(join(dir, 'receipts')), hash + '.json'));
+  check(digest(bytes) === hash, 'delivery_receipt_mismatch');
+  const receipt = object(JSON.parse(utf8(bytes, 2 * MiB)), 'binding session report machine');
+  const prior = s.attempts.slice(0, index);
+  const expected = scope(s, a, prior);
+  check(equal(expected, receipt.binding) && a.session && receipt.session === a.session &&
+    !prior.some(r => r.session === a.session) && receipt.report === digest(report) &&
+    a.preservation === 'verbatim' && a.verdict === 'pass', 'delivery_receipt_mismatch');
+  if (expected.check_argv) {
+    const machine = object(receipt.machine, 'exit stdout stderr');
+    check(machine.exit === 0, 'delivery_check_failed');
+    token(machine.stdout, sha);
+    token(machine.stderr, sha);
+  } else check(receipt.machine === undefined, 'unexpected_check');
+  approvedReport(report, expected.scenarios);
+}
+
+function strictDecision(s: State) {
+  if (!s.strict || s.publication?.final_verdict !== 'pass') return;
+  const a = s.attempts.at(-1)!;
+  check(a.receipt_sha256 && equal(a.required_reviewers, [a.reviewer]), 'strict_receipt_required');
+  check(scope(s, a, s.attempts.slice(0, -1)).author === s.publication.author, 'delivery_author_mismatch');
+}
+
+function initialize(p: Project, name: string, strict?: ReturnType<typeof deliverySpec>) {
+  if (strict) {
+    check(p.git && actualCommit(strict.base) === strict.base, 'git_base_required');
+    git('merge-base', '--is-ancestor', strict.base, 'HEAD');
+  }
   const ev = directory(join(p.dir, 'evidence'), true);
   const now = new Date();
   const day = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
@@ -245,7 +366,7 @@ function initialize(p: Project, name: string) {
       break;
     } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; }
   }
-  const state = { version: 1, identity: p.identity, review_id, summary_id, attempts: [], publication: null };
+  const state = { version: 1, identity: p.identity, review_id, summary_id, ...(strict && { strict }), attempts: [], publication: null };
   put(join(dir, 'state.json'), json(state));
   return { status: 'initialized', review_id, summary_id, fingerprint: digest(json(state)) };
 }
@@ -941,6 +1062,7 @@ function attempt(raw: Json, id: string, isGit: boolean) {
     proposal_sha256: string | null;
     required_reviewers?: string[];
     external_evidence?: ExternalEvidence;
+    receipt_sha256?: string;
     group_change?: GroupChange;
     worktree?: ReturnType<typeof worktreeEvidence>;
   } = {
@@ -957,6 +1079,7 @@ function attempt(raw: Json, id: string, isGit: boolean) {
     proposal_ref: raw.proposal_bytes == null ? null : prefix + '.proposal.md',
     proposal_bytes: raw.proposal_bytes == null ? null : integer(raw.proposal_bytes), proposal_sha256: proposal,
   };
+  if (raw.receipt_sha256 !== undefined) row.receipt_sha256 = token(raw.receipt_sha256, sha);
   if (raw.required_reviewers !== undefined) {
     row.required_reviewers = requiredReviewers(raw.required_reviewers, reviewer);
   }
@@ -1199,7 +1322,7 @@ function source(path: unknown, limit: number) {
 const recordAllowedKeys =
   'phase round attempt reviewer target session requested_model reported_model requested_effort ' +
   'reported_effort delivery_status coverage verdict disposition preservation note findings_counts ' +
-  'source proposal_source proposal_sha256 required_reviewers group_change dispatch_proof worktree';
+  'source proposal_source proposal_sha256 required_reviewers group_change dispatch_proof worktree receipt_sha256';
 
 function ingestNew(input: Json, p: Project, id: string) {
   object(input, recordAllowedKeys);
@@ -1381,6 +1504,7 @@ function publication(input: unknown, attempts: Attempt[], git: boolean, opts: Ch
   };
 }
 type State = {
+  strict?: ReturnType<typeof deliverySpec>;
   version: 1; identity: string; review_id: string; summary_id: string;
   attempts: Attempt[]; publication: ReturnType<typeof publication> | null;
 };
@@ -1399,10 +1523,11 @@ function loadState(raw: Json, p: Project, id: string): State {
     rows.push(a);
   }
   const result: State = {
-    version: 1, identity: p.identity, review_id: id, summary_id: sid, attempts: rows,
+    version: 1, identity: p.identity, review_id: id, summary_id: sid, ...(raw.strict !== undefined && { strict: deliverySpec(raw.strict) }), attempts: rows,
     publication: raw.publication === null ? null : publication(raw.publication, rows, p.git, { enforceNewExternalEvidence: false }),
   };
   check(equal(result, raw), 'invalid_snapshot');
+  strictDecision(result);
   return result;
 }
 
@@ -1533,7 +1658,7 @@ function render(s: State, p: Project) {
   };
   check(checkSummary(summary, s.summary_id, p.id) === 'archived', 'invalid_projection');
   const fields = {
-    ...common, project: basename(p.dir), task: pub.task, in_repo_record: pub.in_repo_record,
+    ...common, ...(s.strict && { strict: s.strict }), project: basename(p.dir), task: pub.task, in_repo_record: pub.in_repo_record,
     final_target: pub.final_target, required_targets: pub.required_targets, rounds: s.attempts,
   };
   const details = s.attempts.map((a) => {
@@ -1552,6 +1677,10 @@ function render(s: State, p: Project) {
 // Neither an existing file nor the presence of a state row alone proves completion.
 function evidence(dir: string, s: State, supply?: { row: Attempt; report?: Buffer; proposal?: Buffer }) {
   const expected = new Set(['state.json', '.write.lock']);
+  if (s.strict && info(join(dir, 'receipts'))) {
+    directory(join(dir, 'receipts'));
+    expected.add('receipts');
+  }
   const missing = new Map<string, Buffer>();
   function piece(name: string, bytes: number, hash: string, data?: Buffer) {
     expected.add(name);
@@ -1564,10 +1693,17 @@ function evidence(dir: string, s: State, supply?: { row: Attempt; report?: Buffe
       missing.set(path, data);
     }
   }
-  for (const a of s.attempts) {
+  for (const [index, a] of s.attempts.entries()) {
     const name = stem(a);
     const same = supply && equal(supply.row, a);
     if (typeof a.bytes === 'number') piece(name + '.md', a.bytes, a.sha256!, same ? supply.report : undefined);
+    if (s.strict && a.phase.endsWith('final') && a.verdict === 'pass' && !a.phase.startsWith('batch')) {
+      check(a.receipt_sha256, 'strict_receipt_required');
+    }
+    if (a.receipt_sha256) {
+      const full = join(dir, name + '.md');
+      verifyReceipt(dir, s, a, index, missing.get(full) ?? read(full, 2 * MiB));
+    }
     if (a.proposal_bytes) {
       piece(name + '.proposal.md', a.proposal_bytes, a.proposal_sha256!, same ? supply.proposal : undefined);
     }
@@ -1653,7 +1789,7 @@ function task(p: Project, id: string, command: string, input: Json) {
           const name = prepared[0];
           const data = read(join(dir, name));
           const next = loadState(object(JSON.parse(utf8(data, 16 * MiB))), p, id);
-          check(next.summary_id === s.summary_id && name === preparedName(next) && data.equals(Buffer.from(json(next))) &&
+          check(equal(next.strict, s.strict) && next.summary_id === s.summary_id && name === preparedName(next) && data.equals(Buffer.from(json(next))) &&
             equal(next.attempts.slice(0, s.attempts.length), s.attempts) &&
             next.attempts.length === s.attempts.length + (next.publication ? 0 : 1), 'invalid_prepared_state');
           consistent(); // Validate ownership of existing outputs before resuming the replacement.
@@ -1704,11 +1840,15 @@ function task(p: Project, id: string, command: string, input: Json) {
       return result('recorded');
     }
     evidence(dir, s);
-    if (command === 'verify') {
+    if (command === 'verify' || command === 'gate') {
+      if (command === 'gate') {
+        check(ready && s.strict && s.publication?.final_verdict === 'pass', 'strict_approval_required');
+        check(actualCommit(input.target) === s.publication.final_target, 'unreviewed_release');
+      }
       unlocked(lock);
       check(equal(parseFile(file), s), 'concurrent_update');
       if (!ready) throw new ArchiveError(s.publication ? 'recover_required' : 'unpublished', result('incomplete'));
-      return result('archived');
+      return command === 'gate' ? { status: 'approved', review_id: id, target: s.publication!.final_target } : result('archived');
     }
     const { fingerprint, ...request } = input;
     check(fingerprint === digest(json(s)), 'stale_snapshot');
@@ -1717,24 +1857,29 @@ function task(p: Project, id: string, command: string, input: Json) {
     if (ready && replayIntent && equal(s.publication, replayIntent)) return result('archived');
     const intent = publication(request, s.attempts, p.git, { enforceNewExternalEvidence: true });
     const nextState = { ...s, publication: intent };
+    strictDecision(nextState);
     render(nextState, p);
     save(nextState);
     return publish();
   }
-  if (command === 'verify') { unlocked(lock); return execute(); }
+  if (command === 'verify' || command === 'gate') { unlocked(lock); return execute(); }
   return locked(lock, execute);
 }
 
 async function main(args: string[]) {
   if (args.length === 1 && args[0] === '--help') {
-    return { usage: ['init <slug>', 'record <review_id> < attempt.json', 'publish <review_id> < publication.json',
+    return { usage: ['init <slug>', 'init-strict <slug> < scope.json', 'record <review_id> < attempt.json', 'publish <review_id> < publication.json',
       'recover <review_id>', 'verify <review_id>', 'verify-summary <summary_id>'] };
   }
+  if (args[0] === 'gate') {
+    check(args.length === 5 && args[1] === '--delivery' && args[3] === '--target', 'gate_usage');
+    return task(project(false), token(args[2], reviewId), 'gate', { target: args[4] });
+  }
   check(args.length === 2, 'usage_see_help');
-  const command = one(args[0], 'init record publish verify recover verify-summary');
-  if (command === 'init') {
+  const command = one(args[0], 'init init-strict record publish verify recover verify-summary');
+  if (command === 'init' || command === 'init-strict') {
     const name = token(args[1], new RegExp('^' + slug + '$'));
-    return initialize(project(true), name);
+    return initialize(project(true), name, command === 'init-strict' ? deliverySpec(await stdin()) : undefined);
   }
   if (command === 'verify-summary') {
     const sid = token(args[1], summaryId);
@@ -1748,12 +1893,16 @@ async function main(args: string[]) {
   return task(project(false), id, command, input);
 }
 
-process.umask(0o077);
-main(process.argv.slice(2)).then(
-  (r) => process.stdout.write(JSON.stringify(r) + '\n'),
-  (e) => {
+export async function runArchive(args: string[]) {
+  process.umask(0o077);
+  try {
+    process.stdout.write(JSON.stringify(await main(args)) + '\n');
+  } catch (e) {
     const error = e instanceof ArchiveError ? e : new ArchiveError('invalid_input_or_io_failure');
     process.stdout.write(JSON.stringify({ status: 'failed', error: error.message, ...error.details }) + '\n');
     process.exitCode = 1;
   }
-);
+}
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await runArchive(process.argv.slice(2));
+}

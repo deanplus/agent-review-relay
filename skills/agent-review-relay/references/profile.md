@@ -38,7 +38,7 @@ Review the installation independently before trusting it. Verify the package and
 
 From the actual root, first choose retention. With the private archive selected, **initialize before the first attempt in either direction**. The caller keeps the IDs, records every attempt, publishes the decision and checks both outputs before cleanup. Skip the archive commands if retention is off or another destination is required.
 
-The following Bash example covers one local implementation review. Choose the actual author once. Use the installed entry without permission, mode, model or effort overrides.
+For high-risk or related commit batches use the [strict delivery procedure](archive.md#strict-git-deliveries) instead, including the profile-specific flags there. The following Bash example covers one ordinary local implementation review. Choose the actual author once. Use the installed entry without permission, mode, model or effort overrides.
 
 ```bash
 review_relay() { node --experimental-strip-types "$HOME/.agents/skills/agent-review-relay/scripts/relay.mts" "$@"; }

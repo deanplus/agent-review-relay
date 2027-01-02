@@ -35,7 +35,7 @@ if (args[0] === '--version') {
   process.exit(0);
 }
 const mode = process.env.SCENARIO;
-const id = '${session}';
+const id = process.env.TEST_SESSION || '${session}';
 fs.appendFileSync(process.env.RECORD, JSON.stringify({ cwd: process.cwd(), args }) + '\\n');
 if (mode === 'nonzero') process.stderr.write('synthetic private diagnostic\\n');
 if (mode === 'mutate-submodule') fs.writeFileSync('nested/tracked', 'changed by reviewer');
@@ -60,7 +60,7 @@ if (mode === 'detach') execFileSync('git', ['checkout', '-q', '--detach', 'HEAD'
 if (mode === 'commit') execFileSync('git', ['commit', '--allow-empty', '-m', 'review fix']);
 const response = mode === 'lost-git' ? '' : mode === 'missing-response' ? undefined :
   mode === 'object' ? { private: 'synthetic private diagnostic' } :
-  mode === 'null' ? null : mode === 'empty-touch' ? '' : mode === 'empty' ? '   ' : ${JSON.stringify(raw)};
+  mode === 'null' ? null : mode === 'empty-touch' ? '' : mode === 'empty' ? '   ' : process.env.TEST_RESULT || ${JSON.stringify(raw)};
 if (args[0] === 'exec') {
   emit({ type: 'thread.started', thread_id: id });
   if (mode !== 'missing') fs.writeFileSync(args[args.indexOf('--output-last-message') + 1], response);
@@ -117,14 +117,14 @@ function fixture(t, script = 'cross-review.mts') {
   const target = git('rev-parse', 'HEAD');
   const common = ['--author', 'codex', '--request', text, '--round', '1'];
   const args = [...common, '--base', base, '--target', target];
-  const invoke = (action, opts, { status = 0, scenario = '', root = cwd, extraEnv = {} } = {}) => {
+  const invoke = (action, opts, { status = 0, scenario = '', root = cwd, extraEnv = {}, input, inspect } = {}) => {
     const mergedEnv = { ...env, SCENARIO: scenario, ...extraEnv };
     for (const [k, v] of Object.entries(mergedEnv)) {
       if (v === undefined) delete mergedEnv[k];
     }
     const r = spawnSync(process.execPath, ['--experimental-strip-types', entry, action, ...opts], {
       cwd: root,
-      env: mergedEnv,
+      env: mergedEnv, input: input && JSON.stringify(input),
       encoding: 'utf8',
       timeout: 10000,
     });
@@ -134,6 +134,7 @@ function fixture(t, script = 'cross-review.mts') {
       .trim()
       .split('\n')
       .map((x) => JSON.parse(x));
+    inspect?.(events);
     return events.at(-1);
   };
   const plan = (params = args, cfg) => invoke('plan', params, cfg);
@@ -626,5 +627,130 @@ test('both installed routes keep worktree report-only and preserve version metad
     assert.equal(r.requestedModel,p.reviewer.model);
     assert.equal(r.requestedEffort,p.reviewer.effort);
     assert.equal(r.unexpected,false);
+  }
+});
+
+function delivery(t, check_argv) {
+  const ctx = installed(t);
+  const { args, base, target, invoke, run, plan, save } = ctx;
+  save();
+  const scenarios = ['retry', 'replay'];
+  const cases = scenarios.map(id => ({id, action:'ran', passed:true, command:'node test.mjs', observed:id+' passed'}));
+  const report = (rows = cases) => 'Review\nRELAY_RESULT '+JSON.stringify({verdict:'pass',scenarios:rows});
+  const archive = (cmd, key, input, status=0) => invoke('archive',[cmd,key],{input,status});
+  const {review_id:id,summary_id:sid} = archive('init-strict','demo',{base,scenarios,check_argv});
+  const flags = ['--delivery',id,...(check_argv ? ['--check-argv',JSON.stringify(check_argv)] : [])];
+  const params = [...args,'--permission','unrestricted',...flags];
+  const review = (opts=params, result=report(), status=0, extra={}) =>
+    run(opts,plan(opts).id,{status,extraEnv:{TEST_RESULT:result},...extra});
+  const row = (r,fields={}) => ({
+    phase:'impl',round:1,attempt:1,reviewer:'gemini',target,session:r.session,source:r.report,
+    receipt_sha256:r.receipt_sha256,delivery_status:'delivered',coverage:'complete',verdict:'pass',
+    preservation:'verbatim',findings_counts:{},...fields,
+  });
+  const record = (r,fields,status) => archive('record',id,row(r,fields),status);
+  const publish = (fingerprint,fields={},status) => archive('publish',id,{
+    fingerprint,task:'test',body:'sample',author:'codex',final_target:target,required_targets:{impl:target},
+    final_verdict:'pass',final_coverage:'complete',...fields,
+  },status);
+  const gate = (ref='HEAD',status=0,key=id) => invoke('gate',['--delivery',key,'--target',ref],{status});
+  return {...ctx,id,sid,archive,flags,params,review,record,publish,gate,cases,report};
+}
+
+test('strict pass follows the actual full-range report and exact release commit', t => {
+  const {id,sid,archive,flags,params,plan,personal,args,review,record,publish,gate,git,base,target,dir} =
+    delivery(t,['node','-e','process.stdout.write("ok")']);
+  assert.equal(personal(['plan',...args,...flags]).mode,'read-only');
+  assert.equal(plan(params).mode,'report');
+  assert.ok(plan(params).approval.includes('process.stdout'));
+  for (const extra of [['--mode','relay'],['--resume',session],['--preserve-dirty']]) plan([...params,...extra],{status:1});
+  plan([...args,...flags],{status:1});
+  plan(params.slice(0,-2),{status:1});
+  plan([...params.slice(0,-1),'["true"]'],{status:1});
+  assert.equal(gate('HEAD',1).error,'strict_approval_required');
+  const r=review();
+  assert.equal(r.machine.stdout,createHash('sha256').update('ok').digest('hex'));
+  for (const bad of [{session:'wrong'},{target:base},{preservation:'redacted',note:'omitted'}])
+    record(r,bad,1);
+  const {fingerprint}=record(r);
+  assert.equal(record(r).fingerprint,fingerprint);
+  assert.equal(record(r,{attempt:2},1).error,'delivery_receipt_mismatch');
+  assert.equal(publish(fingerprint,{author:'mixed'},1).error,'delivery_author_mismatch');
+  const {main}=publish(fingerprint);
+  assert.equal(archive('verify-summary',sid).status,'archived');
+  assert.equal(gate().target,target);
+  assert.equal(gate(base,1).error,'unreviewed_release');
+  gate(target.slice(0,8),1);
+  git('commit','--allow-empty','-qm','later');
+  assert.equal(gate('HEAD',1).error,'unreviewed_release');
+  assert.equal(gate(target).target,target);
+  assert.equal(archive('verify',id).status,'archived');
+  const file=join(dir,'.agents','reviews','worktree','evidence',id,'receipts',r.receipt_sha256+'.json');
+  assert.ok(main.includes(id));
+  writeFileSync(file,'{}');
+  assert.equal(gate(target,1).error,'delivery_receipt_mismatch');
+  archive('recover',id,undefined,1);
+});
+
+test('strict review keeps failed evidence but never turns a comparison into approval', t => {
+  const {cases,report,review,record,publish,gate,params}=delivery(t);
+  let event;
+  for (const bad of [raw,report()+ '\n'+report(),report(cases.slice(1)),report([cases[0],cases[0]]),
+    ...[{action:'compared'},{action:'unverified'},{passed:false},{observed:' '},{command:''}].map(
+      fields=>report([{...cases[0],...fields},cases[1]]))]) {
+    review(params,bad,1,{inspect:events=>{event=events.at(-2);}});
+    assert.equal(event.strict_pass_eligible,false);
+    assert.equal(event.receipt_sha256,undefined);
+  }
+  const failed=record(event,{verdict:'needs_changes',coverage:'limited'});
+  const retry=[...params]; retry[5]='2';
+  assert.equal(review(retry,report(),1).error,'fresh_session_required');
+  const r=review(retry,report(),0,{extraEnv:{TEST_RESULT:report(),TEST_SESSION:'33333333-3333-4333-8333-333333333333'}});
+  assert.notEqual(r.session,event.session);
+  const ok=record(r,{round:2});
+  assert.notEqual(ok.fingerprint,failed.fingerprint);
+  publish(ok.fingerprint);
+  assert.equal(gate().status,'approved');
+  record(r,{round:3,receipt_sha256:undefined,verdict:'needs_changes'});
+  gate('HEAD',1);
+});
+
+test('strict batches require combined final, original baseline and a real receipt', t => {
+  const {git,base,target,params,review,record,publish,plan,gate,archive,id}=delivery(t);
+  const {review_id:ordinary}=archive('init','ordinary');
+  gate('HEAD',1,ordinary);
+  const r=review();
+  for (const phase of ['batch1','batch2']) {
+    const {fingerprint}=record(r,{phase,receipt_sha256:undefined,session:null});
+    if (phase==='batch2') {
+      const req={batch1:target,batch2:target};
+      assert.equal(publish(fingerprint,{required_targets:req},1).error,'strict_receipt_required');
+      plan(params,{status:1});
+      const final=review([...params,'--final','--combined']);
+      const done=record(final,{phase:'combined-final'});
+      publish(done.fingerprint,{required_targets:{...req,'combined-final':target}});
+      assert.equal(gate().target,target);
+    }
+  }
+  git('commit','--allow-empty','-qm','another');
+  const narrower=params.map(arg=>arg===base?target:arg===target?git('rev-parse','HEAD'):arg);
+  narrower[5]='2'; // A valid new round isolates the narrowed range.
+  assert.equal(plan([...narrower,'--final','--combined'],{status:1}).error,'delivery_scope_mismatch');
+  archive('init-strict','bad',{base,scenarios:['one','one']},1);
+  archive('init-strict','bad',{base:target.slice(0,7),scenarios:['one']},1);
+  archive('verify',id);
+});
+
+test('strict machine checks run only after approval, retain the report and fail closed', t => {
+  for (const code of ['process.exit(1)', 'require("fs").writeFileSync("dirty","")']) {
+    const {params,report,review,record,publish,gate,cwd}=delivery(t,['node','-e',code]);
+    let received;
+    const result=review(params,report(),1,{inspect:events=>{received=events.at(-2);}});
+    assert.equal(result.error,code.includes('dirty')?'workspace_changed':'delivery_check_failed');
+    assert.equal(existsSync(join(cwd,'dirty')),code.includes('dirty'));
+    assert.equal(received.receipt_sha256,undefined);
+    const {fingerprint}=record(received);
+    assert.equal(publish(fingerprint,{},1).error,'strict_receipt_required');
+    gate('HEAD',1);
   }
 });

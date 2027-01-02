@@ -7,8 +7,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const entry = realpathSync(fileURLToPath(import.meta.url));
 const pins = {
-  'cross-review.mts': '8ed7c18721afda5f89c7d1327aa2636298fd26ab9ffb3d801c2bad962653e2be',
-  'review-archive.mts': '82402e1df55ec8cd9926195fdc8cf999d438ad50c823e1d56cf4dbab150ef8f8',
+  'cross-review.mts': '5eca72c1264e2c1911ee78000b17974d6f91f4d45cf579d40a36d924a9639bc8',
+  'review-archive.mts': 'cb76999352f29387e771fd2684f22116d5fc478189f390138ce16d4511a2ed11',
 };
 
 function check(ok: unknown, message: string): asserts ok {
@@ -130,11 +130,11 @@ function profile() {
 
 try {
   const args = process.argv.slice(2);
-  if (args[0] === 'archive') {
+  if (args[0] === 'archive' || args[0] === 'gate') {
     check(!args.includes('--profile'), 'Archive does not accept --profile');
     const url = core('review-archive.mts');
-    process.argv.splice(2, 1);
-    await import(url);
+    const { runArchive } = await import(url);
+    await runArchive(args[0] === 'gate' ? args : args.slice(1));
   } else {
     const personal = args[0] === '--profile';
     if (personal) {
@@ -144,7 +144,8 @@ try {
     const url = core('cross-review.mts');
     const policy = personal ? profile() : undefined;
     const { runCrossReview } = await import(url);
-    await runCrossReview(args, policy);
+    const { openDelivery } = await import(core('review-archive.mts'));
+    await runCrossReview(args, policy, openDelivery);
   }
 } catch (error) {
   process.stdout.write(JSON.stringify({ status: 'failed', error: (error as Error).message, retry: false }) + '\n');

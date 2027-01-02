@@ -12,7 +12,7 @@ Choose the route once. If a trusted user instruction explicitly selects the [per
 
 Otherwise start with an interactive handoff. Public local automation defaults to file-only reports. Only `agy` has verified restricted execution here. Check task mode and client capabilities separately. Discovery grants no permissions.
 
-For either local direction, choose retention **before the first attempt**. With the private archive selected, run `archive init` first, then [plan and run](references/profile.md#daily-use), `record` every attempt, `publish`, and check both `verify` and `verify-summary` before removing temporary reports. The caller owns these steps. For uncommitted drafts use [--worktree](references/local-cli.md#review-uncommitted-files) with report-only authority.
+For either local direction, choose retention **before the first attempt**. With the private archive selected, run `archive init` first (use [init-strict](references/archive.md#strict-git-deliveries) for high-risk or related Git batches with authorized unrestricted local review), then [plan and run](references/profile.md#daily-use), `record` every attempt, `publish`, and check both `verify` and `verify-summary` before removing temporary reports. The caller owns these steps. For uncommitted drafts use [--worktree](references/local-cli.md#review-uncommitted-files) with report-only authority.
 
 ## Start a review
 

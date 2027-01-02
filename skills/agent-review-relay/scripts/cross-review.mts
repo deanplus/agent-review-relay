@@ -6,6 +6,7 @@ import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
+type Delivery = typeof import('./review-archive.mts').openDelivery;
 type LocalCliAgent = 'agy_cli' | 'codex_cli';
 type LocalCliTransport = {
   VERIFIED_AGY_READ_ONLY_VERSIONS?: Set<string>;
@@ -228,6 +229,8 @@ function parse(args: string[]) {
       base: str,
       target: str,
       previous: str,
+      delivery: str,
+      'check-argv': str,
       round: str,
       resume: str,
       handoff: str,
@@ -451,7 +454,7 @@ function directReadOnlyRequest(request: string) {
   );
 }
 
-async function prepare(args: string[], mode: 'plan' | 'run', policy?: SitePolicy) {
+async function prepare(args: string[], mode: 'plan' | 'run', policy?: SitePolicy, openDelivery?: Delivery) {
   const v = parse(args);
   const author = v.author === 'gemini' ? 'agy' : v.author;
   check(author === 'codex' || author === 'agy', 'Use --author codex or agy (legacy alias: gemini)');
@@ -470,6 +473,12 @@ async function prepare(args: string[], mode: 'plan' | 'run', policy?: SitePolicy
   if (model !== undefined) check(/^[A-Za-z0-9][A-Za-z0-9_./:@+-]*$/.test(model), 'Invalid model ID');
   if (effort !== undefined) check(/^(none|minimal|low|medium|high|xhigh|max)$/.test(effort), 'Invalid effort');
   const reviewer = { cli, service, model, effort };
+  check(v['check-argv'] === undefined || v.delivery, 'Checks require --delivery');
+  if (v.delivery !== undefined) {
+    check(v.delivery && openDelivery && permission === 'unrestricted' && v.mode !== 'relay' &&
+      v.base && !v.proposal && !v.worktree && !v.resume && !v['fresh-reason'] && !v['non-git'] &&
+      !v['preserve-dirty'] && !v['unsafe-reason'], 'Use relay.mts for a fresh unrestricted report on a clean commit range');
+  }
   const firstImplementation = v.round === '1' && (!!v.base || !!v.worktree) && !v.proposal && !v.final && !v.resume;
   check(!v.handoff || firstImplementation || v.worktree || v.resume || v['fresh-reason'], '交接记录仅适用于首轮实现复审、工作树复审、续审或恢复');
   check(v.request && v.request.trim(), '缺少 --request 用户原话');
@@ -482,7 +491,7 @@ async function prepare(args: string[], mode: 'plan' | 'run', policy?: SitePolicy
   );
   check(!v['fresh-reason'] || (!v.resume && v.round !== '1'), '仅续审无法恢复时说明新会话原因');
   check(
-    v.round === '1' || (v.final && !v.combined) || v.resume || v['fresh-reason'],
+    v.round === '1' || v.delivery || (v.final && !v.combined) || v.resume || v['fresh-reason'],
     '续审缺少 --resume 或原会话无法恢复的原因'
   );
 
@@ -589,7 +598,11 @@ async function prepare(args: string[], mode: 'plan' | 'run', policy?: SitePolicy
       '有未提交改动。先固定本轮提交；确认其余均无关后用 --preserve-dirty，确实无法隔离才说明 --unsafe-reason'
     );
   }
-  const reason = worktree ? '工作树只读复审' : proposal
+  const delivery = v.delivery ? openDelivery!(v.delivery, commit(v.base, 'base'), {
+    reviewer: cli === 'agy' ? 'gemini' : 'codex', target: before!.head,
+    phase: v.combined ? 'combined-final' : v.final ? 'final' : 'impl', round: Number(v.round),
+  }, v['check-argv']) : undefined;
+  const reason = delivery ? '严格交付复审，仅核验，不改仓' : worktree ? '工作树只读复审' : proposal
     ? '方案复审阶段（尚未进入实现）'
     : materials
       ? '仅核查材料，未审查源码。用户原话 ' + materials
@@ -672,11 +685,21 @@ async function prepare(args: string[], mode: 'plan' | 'run', policy?: SitePolicy
         relay ? 'Includes local fixes and one commit.' : 'Report only. No edits authorized.',
         permission === 'unrestricted' && 'The process can access the network and files outside this workspace, including credentials. Instructions cannot enforce isolation.',
       ].filter(Boolean).join(' ');
-  const prompt = messages ? sitePrompt() : publicPrompt();
+  const prompt = [
+    messages ? sitePrompt() : publicPrompt(),
+    delivery && 'Strict delivery, independently exercise ALL scenarios on this candidate: ' +
+      JSON.stringify(delivery.binding.scenarios) +
+      '. Report only. No fixes or commits. Include exactly one unindented single line starting with RELAY_RESULT ' +
+      'followed by JSON {"verdict":"pass","scenarios":[{"id":"case-id","action":"ran","passed":true,"command":"actual command","observed":"actual observation"}]}. ' +
+      'Replace the example with one entry per required ID. For gaps use compared or unverified, passed false and a non-pass verdict. Never include secrets.',
+  ].filter(Boolean).join('\n');
   const transportAgent: LocalCliAgent = cli === 'agy' ? 'agy_cli' : 'codex_cli';
   const preSpec = {
     cwd,
-    approval,
+    approval: delivery?.binding.check_argv
+      ? approval + ' Also execute this local check after review: ' + JSON.stringify(delivery.binding.check_argv)
+      : approval,
+    ...(delivery && { delivery: delivery.binding }),
     reviewer,
     transport,
     permission: permission as Permission, executablePath,
@@ -735,6 +758,7 @@ async function prepare(args: string[], mode: 'plan' | 'run', policy?: SitePolicy
     id,
     before,
     resume: v.resume,
+    delivery,
     expected: v.plan,
     list: v.worktree,
     nonGit,
@@ -813,7 +837,7 @@ async function run(plan: Awaited<ReturnType<typeof prepare>>) {
   const unexpected = before && (!after || before.ref !== after.ref || before.pending !== after.pending ||
     (changed && (spec.mode !== 'relay' || git('show', '-s', '--format=%P', 'HEAD') !== before.head)));
   const endHint = plan.list ? pendingHint() : null;
-  print({
+  const received = {
     event: 'received',
     id,
     session: result.session,
@@ -834,11 +858,25 @@ async function run(plan: Awaited<ReturnType<typeof prepare>>) {
     changed,
     unexpected: !!unexpected,
     proposalSha256: spec.proposalSha256,
-  });
+  };
+  if (plan.delivery && !unexpected) {
+    const unchanged = () => {
+      const now = inspect();
+      return now.head === before!.head && now.ref === before!.ref && !now.pending;
+    };
+    try {
+      const proof = plan.delivery.capture(result.session, result.reportPath, unchanged);
+      print({ ...received, ...proof });
+    } catch (error) {
+      print({ ...received, strict_pass_eligible: false });
+      if (error instanceof SyntaxError) throw new Error('invalid_delivery_result');
+      throw error;
+    }
+  } else print(received);
   check(!unexpected, '工作区变化或提交父链异常，保留现场并核对，不能自动判定通过');
 }
 
-export async function runCrossReview(argv: string[], policy?: SitePolicy) {
+export async function runCrossReview(argv: string[], policy?: SitePolicy, openDelivery?: Delivery) {
   const [action, ...args] = argv;
   if (action === 'blocked') {
     // The platform can reject the launch before the process exists. This command is local only.
@@ -871,7 +909,7 @@ export async function runCrossReview(argv: string[], policy?: SitePolicy) {
     action === 'plan' || action === 'run',
     'Use plan, run or blocked. See references/local-cli.md.'
   );
-  const plan = await prepare(args, action, policy);
+  const plan = await prepare(args, action, policy, openDelivery);
   if (action === 'run') await run(plan);
   else {
     check(!plan.expected, 'plan 不接收 --plan');
